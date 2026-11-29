@@ -104,9 +104,11 @@ local smallCells = [cell(r, k) for r in rows for k in models];
     + (if anomaly then ws.classBar(ws.palettes.{anom_palette}, {j(anom_units)}, coloraxis='coloraxis2', y=0.05, len=0.85) else {{}})
     + {{
       title: {{text: {j(title)}}},
-      // Only the last row's blend has longitude labels; trim the rest of the bottom margin.
+      // No axis labels, so little bottom margin; a clear background shows the page's
+      // grey band behind each row.
       height: super.height - (super.margin.b - 30),
       margin+: {{b: 30, l: {_HEADER}}},
+      paper_bgcolor: 'rgba(0,0,0,0)',
       annotations+: [ws.panelTitle(k, {j(names)}[k]) for k in models] + [ws.panelTitle({n}, '<b>Blend</b>')],
       shapes+: [veil(cell(r, k)) for r in rows for k in {j(absent)}[r]],
     }}
@@ -117,9 +119,10 @@ local smallCells = [cell(r, k) for r in rows for k in models];
       annotations: [hide(o) for o in super.annotations],
     }}
     // Each forecast map gives up a strip on its left to its slider.
-    + {{['xaxis' + ax(c)]+: {{domain: [(c % cols) / cols + gutter, (c % cols + 1) / cols - gap / 2],
-                             showticklabels: false, ticks: ''}} for c in smallCells}}
-    + {{['yaxis' + ax(c)]+: {{showticklabels: false, ticks: ''}} for c in std.range(0, {n_rows} * cols - 1)}},
+    + {{['xaxis' + ax(c)]+: {{domain: [(c % cols) / cols + gutter, (c % cols + 1) / cols - gap / 2]}}
+       for c in smallCells}}
+    + {{[a + ax(c)]+: {{showticklabels: false, ticks: ''}}
+       for a in ['xaxis', 'yaxis'] for c in std.range(0, {n_rows} * cols - 1)}},
 }}
 """
 
@@ -197,7 +200,7 @@ def blend_interface(input, label, variable, lead, weights, anomaly, palette, out
     fig = validate(resolve(fig, {"BL": bl, "const": {}})[0])
 
     trace = {t.name: k for k, t in enumerate(fig.data) if t.type == "heatmap"}
-    cols, rows = len(names) + 1, range(len(lead))
+    rows = range(len(lead))
     setup = {
         "labels": names,
         "keys": list(weights_by_lead),
@@ -206,11 +209,6 @@ def blend_interface(input, label, variable, lead, weights, anomaly, palette, out
         "starts": starts,
         "init": init,
         "present": [[k not in absent[r] for k in range(len(names))] for r in rows],
-        # Plotly's axis suffix for each forecast panel: '' for panel 0, else its number + 1.
-        "axes": [
-            ["" if c == 0 else str(c + 1) for c in range(r * cols, r * cols + len(names))]
-            for r in rows
-        ],
         "gutter": _GUTTER,
         "header": _HEADER,
         "ascending": bool(bl["latitude"][0] < bl["latitude"][-1]),
@@ -251,6 +249,9 @@ button.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
 .muted { color: #5b6573; }
 .bar { display: flex; gap: 12px; align-items: center; padding: 10px 16px 0; flex-wrap: wrap; }
 .steps { padding: 5px 10px; background: #eef4ff; border: 1px solid #c9dafc; border-radius: 6px; }
+/* A light grey band behind every other row, under the figure. */
+.band { position: absolute; z-index: 0; background: #f4f5f7; border-radius: 10px; }
+.js-plotly-plot { position: relative; z-index: 1; }
 /* Left of each row: its name and start date, and a button that resets only that row. */
 .rowhead { position: absolute; display: flex; flex-direction: column; gap: 4px; z-index: 5; }
 .rowhead b { font-size: 14px; }
@@ -270,7 +271,7 @@ pre { margin: 6px 0 0; padding: 8px 10px; background: #f4f6f8; border: 1px solid
 _TOOLBAR = """<div class="bar">
 <span id="view" hidden><button type="button" data-view="totals" class="on">Totals</button>
 <button type="button" data-view="anomaly">Anomaly</button></span>
-<span class="muted" id="readout"></span>
+<span class="muted" id="readout">Hover over a blend to see each forecast's value there.</span>
 </div>"""
 
 # Everything to hand back sits together under the maps.
@@ -396,6 +397,7 @@ function add(cls, html) {
   return el;
 }
 gd.parentElement.style.position = 'relative';
+const bands = rowIdx.map(r => r % 2 && add('band', ''));
 const sliders = rowIdx.map(r => S.labels.map((lab, m) => {
   const box = add('wslider', `<output></output><input type="range" min="0" max="1" step="0.01"
     title="${lab}, ${S.rows[r]}" ${S.present[r][m] ? '' : 'disabled'}>`);
@@ -409,18 +411,22 @@ const heads = rowIdx.map(r => {
   return head;
 });
 
-// Each slider fills the strip left of its map; each row's name and buttons sit in the
-// margin left of the row.
+// Each slider fills the strip left of its map; each row's name and button sit in the
+// margin left of the row; a band runs from there past the row's blend.
 function place() {
   const L = gd._fullLayout, top = gd.offsetTop, left = gd.offsetLeft;
+  // Panel m of row r (m = n is the blend) is on axes x<c+1>, y<c+1>; the first on x, y.
+  const axis = (a, r, m) => L[a + ((r * (n + 1) + m) ? r * (n + 1) + m + 1 : '')];
   rowIdx.forEach(r => {
-    const ya = L['yaxis' + S.axes[r][0]];
+    const ya = axis('yaxis', r, 0), blend = axis('xaxis', r, n);
+    if (bands[r]) Object.assign(bands[r].style, {left: left + 8 + 'px', top: top + ya._offset - 22 + 'px',
+      width: blend._offset + blend._length + 6 + 'px', height: ya._length + 44 + 'px'});
     Object.assign(heads[r].style, {left: left + 8 + 'px', width: S.header - 16 + 'px',
       top: top + ya._offset + (ya._length - heads[r].offsetHeight) / 2 + 'px'});
     sliders[r].forEach((box, m) => {
-      const xa = L['xaxis' + S.axes[r][m]], y = L['yaxis' + S.axes[r][m]];
+      const xa = axis('xaxis', r, m);
       Object.assign(box.style, {left: left + xa._offset - S.gutter + 2 + 'px', width: S.gutter - 6 + 'px',
-        top: top + y._offset + 'px', height: y._length + 'px'});
+        top: top + ya._offset + 'px', height: ya._length + 'px'});
     });
   });
 }
@@ -458,7 +464,8 @@ gd.on('plotly_hover', ev => {
   $('readout').textContent = `${S.rows[r]}: blend ${show(blended(cell, w[r])[0][0])} · `
     + S.labels.map((l, m) => `${l} ${show(G[m][j][i])}`).join(', ');
 });
-gd.on('plotly_unhover', () => { $('readout').textContent = ''; });
+const hint = $('readout').textContent;
+gd.on('plotly_unhover', () => { $('readout').textContent = hint; });
 gd.on('plotly_afterplot', () => { place(); refresh(); });
 window.addEventListener('resize', place);
 place();

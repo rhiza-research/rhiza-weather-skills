@@ -28,7 +28,7 @@ uv run ${CLAUDE_SKILL_DIR}/scripts/blend_interface.py -i A.zarr -i B.zarr [-i ..
 ### Output
 An HTML page with plotly.js inside (about 5 MB plus the maps), so it works offline in any browser:
 - One row per lead: a map per forecast, with a vertical 0–1 weight slider in a strip on its left, then that lead's blend. Moving a slider rescales the others in its row in proportion so they add to 1; every row keeps its own weights. A forecast without a row's lead is greyed out there, its slider off at 0.
-- Left of each row, its week and start date, and a **Reset** button that puts that row alone back to the weights the page was made with.
+- Every other row sits on a light grey band. Left of each row, its week and start date, and a **Reset** button that puts that row alone back to the weights the page was made with.
 - Each blend is redrawn as the sliders move with blend's rule (NaN where any weighted forecast is NaN). Hovering a blend shows its value and every forecast's value in that cell above the maps.
 - With `--anomaly`, a **Totals / Anomaly** toggle that switches every map and the colorbar; the weights carry over.
 - Under the maps: "When satisfied, either download or copy the blend and give it to the agent.", the weights as JSON, a lead per line (`{"week1": {"gefs":0.5,...}, "week2": {...}}`, four decimals adding to 1 per lead), and **Download blend**, which saves that same text as `blend_weights_<init>_week1_week2.json`.
