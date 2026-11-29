@@ -251,7 +251,7 @@ button.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
 .muted { color: #5b6573; }
 .bar { display: flex; gap: 12px; align-items: center; padding: 10px 16px 0; flex-wrap: wrap; }
 .steps { padding: 5px 10px; background: #eef4ff; border: 1px solid #c9dafc; border-radius: 6px; }
-/* Left of each row: its name and start date, and buttons that reset only that row. */
+/* Left of each row: its name and start date, and a button that resets only that row. */
 .rowhead { position: absolute; display: flex; flex-direction: column; gap: 4px; z-index: 5; }
 .rowhead b { font-size: 14px; }
 .rowhead button { padding: 2px 6px; font-size: 12px; }
@@ -404,11 +404,8 @@ const sliders = rowIdx.map(r => S.labels.map((lab, m) => {
 }));
 const heads = rowIdx.map(r => {
   const head = add('rowhead', `<b>${S.rows[r]}</b><span class="muted">${S.starts[r]}</span>
-    <button type="button" title="Every forecast with this lead counts the same">Equal</button>
-    <button type="button" title="The weights this page was made with">Initial</button>`);
-  const [equal, init] = head.querySelectorAll('button');
-  equal.addEventListener('click', () => { w[r] = normalize(r, w[r].map(() => 1)); refresh(r); });
-  init.addEventListener('click', () => { w[r] = initial(r); refresh(r); });
+    <button type="button" title="Back to the weights this page was made with">Reset</button>`);
+  head.querySelector('button').addEventListener('click', () => { w[r] = initial(r); refresh(r); });
   return head;
 });
 

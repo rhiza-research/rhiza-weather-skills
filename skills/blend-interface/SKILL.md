@@ -20,7 +20,7 @@ uv run ${CLAUDE_SKILL_DIR}/scripts/blend_interface.py -i A.zarr -i B.zarr [-i ..
 ```
 
 ### Arguments
-- `--input`, `-i`, `--lead`, `--weights`, `--label`, `--variable`, `-v` — as in blend. Each lead is a row of the page; `--weights` sets where the sliders start (and what **Initial** goes back to). Default: lead 1, equal weights.
+- `--input`, `-i`, `--lead`, `--weights`, `--label`, `--variable`, `-v` — as in blend. Each lead is a row of the page; `--weights` sets where the sliders start (and what **Reset** goes back to). Default: lead 1, equal weights.
 - `--output`, `-o` — the `.html` page.
 - `--anomaly` — an anomaly Zarr for each `-i`, repeated in the same order (e.g. from difference against a climatology). Adds a **Totals / Anomaly** toggle. The anomalies are blended under the same labels and weights, on the totals blend's grid; each must reach a lead exactly when its forecast does.
 - `--palette` — a weather-skills-plotting palette (`ppt_week`, `ppt_day`, `ppt_month`, ...). The anomaly view uses its `ppt_anom_` partner (`ppt_anom_week`). Default: `ppt_week`, for weekly totals in mm.
@@ -28,7 +28,7 @@ uv run ${CLAUDE_SKILL_DIR}/scripts/blend_interface.py -i A.zarr -i B.zarr [-i ..
 ### Output
 An HTML page with plotly.js inside (about 5 MB plus the maps), so it works offline in any browser:
 - One row per lead: a map per forecast, with a vertical 0–1 weight slider in a strip on its left, then that lead's blend. Moving a slider rescales the others in its row in proportion so they add to 1; every row keeps its own weights. A forecast without a row's lead is greyed out there, its slider off at 0.
-- Left of each row, its week and start date, and two buttons for that row only: **Equal** (every forecast with that lead counts the same) and **Initial** (the weights the page was made with).
+- Left of each row, its week and start date, and a **Reset** button that puts that row alone back to the weights the page was made with.
 - Each blend is redrawn as the sliders move with blend's rule (NaN where any weighted forecast is NaN). Hovering a blend shows its value and every forecast's value in that cell above the maps.
 - With `--anomaly`, a **Totals / Anomaly** toggle that switches every map and the colorbar; the weights carry over.
 - Under the maps: "When satisfied, either download or copy the blend and give it to the agent.", the weights as JSON, a lead per line (`{"week1": {"gefs":0.5,...}, "week2": {...}}`, four decimals adding to 1 per lead), and **Download blend**, which saves that same text as `blend_weights_<init>_week1_week2.json`.
