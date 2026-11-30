@@ -14,7 +14,7 @@ The weather skills Rhiza Research hosts. The other weather skills live in:
 | Repo | Skills |
 |---|---|
 | [weather-skills/weather-skills](https://github.com/weather-skills/weather-skills) | Transforms (clip, aggregate, convert, verify, …) and general tools (`resolve-region`, `resolve-time`, `inspect-zarr`, `provenance`) |
-| [rhiza-research/weather-skills-fetchers](https://github.com/rhiza-research/weather-skills-fetchers) | Data fetchers (`dynamical-fetch`, `ecmwf-fetch`, `chirps-fetch`, `tahmo-fetch`, …) |
+| [rhiza-research/weather-skills-fetchers](https://github.com/rhiza-research/weather-skills-fetchers) | Data fetchers (`dynamical-fetch`, `ecmwf-fetch`, `tahmo-fetch`, …) |
 | [weather-skills/weather-skills-plotting](https://github.com/weather-skills/weather-skills-plotting) | `plot`: maps, time series, ensembles and animations from a Jsonnet spec that evaluates to a Plotly figure |
 
 Every skill reads and writes one shared Zarr format — see
