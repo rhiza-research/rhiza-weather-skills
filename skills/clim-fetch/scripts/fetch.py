@@ -14,8 +14,8 @@
 # select one ``--prediction-timedelta`` lead (``time = init_time + lead``),
 # optionally roll up to a coarser ``--window`` (days), then expand onto every
 # day in ``--start-time``/``--end-time``, repeating rows across years as needed.
-# A lead range A-B instead keeps ``time = init_time`` and puts the leads on a
-# ``step`` axis, so each requested date is an init date.
+# ``--max-lead`` or ``--like`` instead keep ``time = init_time`` and put the
+# leads on a ``step`` axis, so each requested date is an init date.
 
 from __future__ import annotations
 
@@ -155,31 +155,23 @@ def _select_lead(clim: xr.Dataset, lead_days: int) -> xr.Dataset:
     return clim
 
 
-def _select_leads(clim: xr.Dataset, first: int, last: int) -> xr.Dataset:
-    """Keep leads first..last on a ``step`` axis; ``time`` stays the init date."""
+def _select_leads(clim: xr.Dataset, leads: list[int]) -> xr.Dataset:
+    """Keep these leads (days) on a ``step`` axis; ``time`` stays the init date."""
     available = clim["prediction_timedelta"].values.astype("timedelta64[D]").astype(int).tolist()
-    missing = [d for d in range(first, last + 1) if d not in available]
+    missing = [d for d in leads if d not in available]
     if missing:
         raise UsageError(
-            f"--prediction-timedelta {first}-{last}: leads {missing} not in this climatology; "
-            f"available (days): {sorted(available)}"
+            f"leads {missing} (days) not in this climatology; available: {sorted(available)}"
         )
-    clim = clim.isel(prediction_timedelta=[available.index(d) for d in range(first, last + 1)])
+    clim = clim.isel(prediction_timedelta=[available.index(d) for d in leads])
     return clim.rename({"init_time": "time", "prediction_timedelta": "step"})
 
 
-def _parse_leads(text: str) -> tuple[int, int]:
-    """``"N"`` -> (N, N); ``"A-B"`` -> (A, B), inclusive."""
-    try:
-        first, _, last = text.partition("-")
-        first, last = int(first), int(last or first)
-    except ValueError:
-        raise UsageError(
-            f"--prediction-timedelta must be whole days, N or A-B; got {text!r}"
-        ) from None
-    if first < 0 or last < first:
-        raise UsageError(f"--prediction-timedelta range must be 0 <= A <= B; got {text!r}")
-    return first, last
+def _whole_days(values, what: str) -> list[int]:
+    days = pd.to_timedelta(np.atleast_1d(values)) / pd.Timedelta("1D")
+    if (days % 1 != 0).any():
+        raise UsageError(f"{what} must be whole days; got {list(days)}")
+    return days.astype(int).tolist()
 
 
 def _pad_circular(clim: xr.Dataset, window: int) -> xr.Dataset:
@@ -255,8 +247,8 @@ def _expand_climatology(clim: xr.Dataset, start, end) -> xr.Dataset:
     choices=list(_DATASETS),
     help="Climatology source id.",
 )
-@weather_skill.argument("--start-time", required=True)
-@weather_skill.argument("--end-time", required=True)
+@weather_skill.argument("--start-time")
+@weather_skill.argument("--end-time")
 @weather_skill.argument(
     "--variable",
     "-v",
@@ -271,11 +263,21 @@ def _expand_climatology(clim: xr.Dataset, start, end) -> xr.Dataset:
 )
 @weather_skill.argument(
     "--prediction-timedelta",
-    default=str(_DEFAULT_LEAD_DAYS),
+    type=int,
+    help=f"Forecast lead in whole days (default: {_DEFAULT_LEAD_DAYS}).",
+)
+@weather_skill.argument(
+    "--max-lead",
     help=(
-        f"Forecast lead in whole days (default: {_DEFAULT_LEAD_DAYS}), or an "
-        "inclusive range A-B: then each date is an init date and the leads "
-        "go on a step axis, laid out like a forecast."
+        "Every daily lead that ends by this one (28D: steps 0-27 days), on a "
+        "step axis with each date an init date, laid out like a forecast."
+    ),
+)
+@weather_skill.argument(
+    "--like",
+    help=(
+        "Forecast Zarr to match: its init time(s) and daily steps, laid out "
+        "the same way. Replaces --start-time, --end-time and the lead options."
     ),
 )
 @weather_skill.argument(
@@ -300,28 +302,64 @@ def _expand_climatology(clim: xr.Dataset, start, end) -> xr.Dataset:
 )
 @weather_skill.argument("--bbox")
 def fetch(
-    dataset, start_time, end_time, variable, prediction_timedelta, window, align, bbox, **kwargs
+    dataset,
+    start_time,
+    end_time,
+    variable,
+    prediction_timedelta,
+    max_lead,
+    like,
+    window,
+    align,
+    bbox,
+    **kwargs,
 ):
     """Fetch a precomputed daily climatology (mean and standard deviation) laid onto a date range as a weather-skills Zarr."""
     if window < 1:
         raise UsageError(f"--window must be >= 1; got {window}")
-    first_lead, last_lead = _parse_leads(prediction_timedelta)
-    lead_range = "-" in prediction_timedelta
-    if lead_range and window > 1:
+    inits = None
+    if like is not None:
+        if start_time or end_time or prediction_timedelta is not None or max_lead:
+            raise UsageError(
+                "--like sets the init dates and leads; drop --start-time, --end-time, "
+                "--prediction-timedelta and --max-lead."
+            )
+        template = xr.open_zarr(like)
+        if "step" not in template.coords:
+            raise UsageError(f"--like {like}: no step coordinate; pass a forecast Zarr.")
+        inits = pd.DatetimeIndex(np.atleast_1d(template["time"].values))
+        leads = _whole_days(template["step"].values, f"--like {like} steps")
+        start_time, end_time = inits.normalize().min(), inits.normalize().max()
+    elif max_lead:
+        if prediction_timedelta is not None:
+            raise UsageError("Pass one of --prediction-timedelta and --max-lead.")
+        try:
+            limit = pd.Timedelta(max_lead) / pd.Timedelta("1D")
+        except ValueError:
+            raise UsageError(f"--max-lead {max_lead!r} is not a timedelta (28D, 672h)") from None
+        leads = list(range(int(limit)))
+        if not leads:
+            raise UsageError(f"--max-lead {max_lead!r} is shorter than one daily lead")
+    if not (start_time and end_time):
+        raise UsageError("Pass --start-time and --end-time, or --like.")
+    on_step = like is not None or bool(max_lead)
+    if on_step and window > 1:
         raise UsageError(
-            "--window rolls over calendar dates, not leads; with a lead range, "
+            "--window rolls over calendar dates, not leads; with --max-lead or --like, "
             "aggregate the step axis instead (aggregate-temporal --time-dim step)."
         )
+    if prediction_timedelta is None:
+        prediction_timedelta = _DEFAULT_LEAD_DAYS
     print(
         f"clim-fetch: fetching {dataset!r} variable={variable!r} "
-        f"prediction_timedelta={prediction_timedelta}d window={window}d align={align!r}",
+        f"leads={leads if on_step else prediction_timedelta} (days) window={window}d",
         file=sys.stderr,
     )
     clim, is_pre_aggregated = _open_remote(dataset, variable, window)
-    if lead_range:
-        clim = _select_leads(clim, first_lead, last_lead)
+    if on_step:
+        clim = _select_leads(clim, leads)
     else:
-        clim = _select_lead(clim, first_lead)
+        clim = _select_lead(clim, prediction_timedelta)
 
     semantic_name = clim.attrs.get("variable", variable)
     # The years the mirror averaged over, when it records them (not all do).
@@ -372,13 +410,17 @@ def fetch(
     if window > 1 and not is_pre_aggregated:
         clim = _roll_climatology(clim, mean_name, std_name, window, align)
 
-    expanded = _expand_climatology(clim, start_time, end_time).load()
+    expanded = _expand_climatology(clim, start_time, end_time)
+    if inits is not None:
+        # Day-of-year values for each init's date, labelled with the forecast's own init times.
+        expanded = expanded.sel(time=inits.normalize()).assign_coords(time=inits)
+    expanded = expanded.load()
     expanded = expanded.drop_attrs(deep=False)
 
     # The mirrors keep no value for an init whose valid date runs past Dec 31,
     # so a lead of N days leaves Jan 1..Jan N empty. Never filled: say so.
     empty = expanded[mean_name].isnull().all(["latitude", "longitude"])
-    if lead_range and empty.any():
+    if on_step and empty.any():
         inits = pd.DatetimeIndex(expanded["time"].values).strftime("%Y-%m-%d")
         for init, row in zip(inits, empty.values, strict=True):
             if row.any():
@@ -396,7 +438,7 @@ def fetch(
             f"{', '.join(dates)}",
             file=sys.stderr,
         )
-    if lead_range and expanded.sizes["time"] == 1:
+    if on_step and expanded.sizes["time"] == 1:
         expanded = expanded.isel(time=0)  # one init: scalar time, as a forecast fetch writes
 
     expanded.attrs.update(
@@ -404,14 +446,14 @@ def fetch(
         weather_skills_source=f"sheerwater-mirror:{dataset}",
         climatology_dataset=dataset,
         climatology_variable=semantic_name,
-        climatology_prediction_timedelta_days=prediction_timedelta if lead_range else first_lead,
+        climatology_prediction_timedelta_days=leads if on_step else prediction_timedelta,
         climatology_window_days=window,
         **base_period,
     )
     for name in (mean_name, std_name):
         expanded[name].attrs[AGGREGATION_PERIOD_ATTR] = f"{window} day"
     stamp_cf_attrs(expanded)
-    return stamp_data_interval(expanded, period="1 day", dim="step" if lead_range else None)
+    return stamp_data_interval(expanded, period="1 day", dim="step" if on_step else None)
 
 
 if __name__ == "__main__":
