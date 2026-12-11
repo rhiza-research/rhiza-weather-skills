@@ -14,7 +14,7 @@
 # select one ``--prediction-timedelta`` lead (``time = init_time + lead``),
 # optionally roll up to a coarser ``--window`` (days), then expand onto every
 # day in ``--start-time``/``--end-time``, repeating rows across years as needed.
-# ``--max-lead`` or ``--like`` instead keep ``time = init_time`` and put the
+# ``--max-lead`` or ``--like-forecast`` instead keep ``time = init_time`` and put the
 # leads on a ``step`` axis, so each requested date is an init date.
 
 from __future__ import annotations
@@ -274,7 +274,7 @@ def _expand_climatology(clim: xr.Dataset, start, end) -> xr.Dataset:
     ),
 )
 @weather_skill.argument(
-    "--like",
+    "--like-forecast",
     help=(
         "Forecast Zarr to match: its init time(s) and daily steps, laid out "
         "the same way. Replaces --start-time, --end-time and the lead options."
@@ -308,7 +308,7 @@ def fetch(
     variable,
     prediction_timedelta,
     max_lead,
-    like,
+    like_forecast,
     window,
     align,
     bbox,
@@ -318,17 +318,19 @@ def fetch(
     if window < 1:
         raise UsageError(f"--window must be >= 1; got {window}")
     inits = None
-    if like is not None:
+    if like_forecast is not None:
         if start_time or end_time or prediction_timedelta is not None or max_lead:
             raise UsageError(
-                "--like sets the init dates and leads; drop --start-time, --end-time, "
+                "--like-forecast sets the init dates and leads; drop --start-time, --end-time, "
                 "--prediction-timedelta and --max-lead."
             )
-        template = xr.open_zarr(like)
+        template = xr.open_zarr(like_forecast)
         if "step" not in template.coords:
-            raise UsageError(f"--like {like}: no step coordinate; pass a forecast Zarr.")
+            raise UsageError(
+                f"--like-forecast {like_forecast}: no step coordinate; pass a forecast Zarr."
+            )
         inits = pd.DatetimeIndex(np.atleast_1d(template["time"].values))
-        leads = _whole_days(template["step"].values, f"--like {like} steps")
+        leads = _whole_days(template["step"].values, f"--like-forecast {like_forecast} steps")
         start_time, end_time = inits.normalize().min(), inits.normalize().max()
     elif max_lead:
         if prediction_timedelta is not None:
@@ -341,11 +343,11 @@ def fetch(
         if not leads:
             raise UsageError(f"--max-lead {max_lead!r} is shorter than one daily lead")
     if not (start_time and end_time):
-        raise UsageError("Pass --start-time and --end-time, or --like.")
-    on_step = like is not None or bool(max_lead)
+        raise UsageError("Pass --start-time and --end-time, or --like-forecast.")
+    on_step = like_forecast is not None or bool(max_lead)
     if on_step and window > 1:
         raise UsageError(
-            "--window rolls over calendar dates, not leads; with --max-lead or --like, "
+            "--window rolls over calendar dates, not leads; with --max-lead or --like-forecast, "
             "aggregate the step axis instead (aggregate-temporal --time-dim step)."
         )
     if prediction_timedelta is None:

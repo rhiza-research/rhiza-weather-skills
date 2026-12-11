@@ -286,7 +286,7 @@ def test_like_copies_the_forecast_inits_and_steps(tmp_path, mod):
         coords={"time": inits, "step": steps},
     ).to_zarr(tmp_path / "fc.zarr")
 
-    out = _run_leads(mod, tmp_path / "out.zarr", "--like", str(tmp_path / "fc.zarr"))
+    out = _run_leads(mod, tmp_path / "out.zarr", "--like-forecast", str(tmp_path / "fc.zarr"))
     assert out["precip_avg"].dims == ("time", "step", "latitude", "longitude")
     assert pd.DatetimeIndex(out["time"].values).equals(inits)
     assert (out["step"].values == steps).all()
@@ -302,7 +302,7 @@ def test_like_copies_the_forecast_inits_and_steps(tmp_path, mod):
     ["--start-time", "2026-11-28", "--end-time", "2026-11-28", "--max-lead", "week"],
     ["--start-time", "2026-11-28", "--end-time", "2026-11-28", "--max-lead", "7D",
      "--prediction-timedelta", "3"],
-    ["--like", "fc.zarr", "--start-time", "2026-11-28"],
+    ["--like-forecast", "fc.zarr", "--start-time", "2026-11-28"],
     ["--max-lead", "7D"],
 ])  # fmt: skip
 def test_bad_lead_options_exit_before_reading(tmp_path, mod, args):
