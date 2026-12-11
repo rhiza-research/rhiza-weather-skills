@@ -155,25 +155,6 @@ def _select_lead(clim: xr.Dataset, lead_days: int) -> xr.Dataset:
     return clim
 
 
-def _select_leads(clim: xr.Dataset, leads: list[int]) -> xr.Dataset:
-    """Keep these leads (days) on a ``step`` axis; ``time`` stays the init date."""
-    available = clim["prediction_timedelta"].values.astype("timedelta64[D]").astype(int).tolist()
-    missing = [d for d in leads if d not in available]
-    if missing:
-        raise UsageError(
-            f"leads {missing} (days) not in this climatology; available: {sorted(available)}"
-        )
-    clim = clim.isel(prediction_timedelta=[available.index(d) for d in leads])
-    return clim.rename({"init_time": "time", "prediction_timedelta": "step"})
-
-
-def _whole_days(values, what: str) -> list[int]:
-    days = pd.to_timedelta(np.atleast_1d(values)) / pd.Timedelta("1D")
-    if (days % 1 != 0).any():
-        raise UsageError(f"{what} must be whole days; got {list(days)}")
-    return days.astype(int).tolist()
-
-
 def _pad_circular(clim: xr.Dataset, window: int) -> xr.Dataset:
     """Wrap ``window`` days from each end of the 366-day cycle onto the
     opposite side, shifted by a full cycle so ``time`` stays monotonic.
@@ -317,49 +298,64 @@ def fetch(
     """Fetch a precomputed daily climatology (mean and standard deviation) laid onto a date range as a weather-skills Zarr."""
     if window < 1:
         raise UsageError(f"--window must be >= 1; got {window}")
-    inits = None
-    if like_forecast is not None:
+    on_step = bool(like_forecast or max_lead)
+    if like_forecast:
         if start_time or end_time or prediction_timedelta is not None or max_lead:
             raise UsageError(
-                "--like-forecast sets the init dates and leads; drop --start-time, --end-time, "
-                "--prediction-timedelta and --max-lead."
+                "--like-forecast sets the init dates and leads; drop --start-time, "
+                "--end-time, --prediction-timedelta and --max-lead."
             )
-        template = xr.open_zarr(like_forecast)
-        if "step" not in template.coords:
+        try:
+            forecast = xr.open_zarr(like_forecast)
+        except FileNotFoundError:
+            raise UsageError(f"--like-forecast {like_forecast}: no such Zarr.") from None
+        if not {"time", "step"} <= set(forecast.coords):
             raise UsageError(
-                f"--like-forecast {like_forecast}: no step coordinate; pass a forecast Zarr."
+                f"--like-forecast {like_forecast}: needs time and step coordinates, "
+                "as a forecast fetch writes."
             )
-        inits = pd.DatetimeIndex(np.atleast_1d(template["time"].values))
-        leads = _whole_days(template["step"].values, f"--like-forecast {like_forecast} steps")
+        scalar_time = forecast["time"].ndim == 0
+        inits = pd.DatetimeIndex(np.atleast_1d(forecast["time"].values))
+        steps = pd.to_timedelta(np.atleast_1d(forecast["step"].values))
         start_time, end_time = inits.normalize().min(), inits.normalize().max()
+    elif not (start_time and end_time):
+        raise UsageError("Pass --start-time and --end-time, or --like-forecast.")
     elif max_lead:
         if prediction_timedelta is not None:
             raise UsageError("Pass one of --prediction-timedelta and --max-lead.")
         try:
-            limit = pd.Timedelta(max_lead) / pd.Timedelta("1D")
+            steps = pd.timedelta_range("0D", pd.Timedelta(max_lead), freq="1D")[:-1]
         except ValueError:
             raise UsageError(f"--max-lead {max_lead!r} is not a timedelta (28D, 672h)") from None
-        leads = list(range(int(limit)))
-        if not leads:
+        if steps.empty:
             raise UsageError(f"--max-lead {max_lead!r} is shorter than one daily lead")
-    if not (start_time and end_time):
-        raise UsageError("Pass --start-time and --end-time, or --like-forecast.")
-    on_step = like_forecast is not None or bool(max_lead)
+        inits = pd.date_range(start_time, end_time, freq="D")
+        scalar_time = len(inits) == 1
+    if on_step and (steps % pd.Timedelta("1D")).any():
+        raise UsageError(f"steps must be whole days; got {list(steps)}")
     if on_step and window > 1:
         raise UsageError(
-            "--window rolls over calendar dates, not leads; with --max-lead or --like-forecast, "
-            "aggregate the step axis instead (aggregate-temporal --time-dim step)."
+            "--window rolls over calendar dates, not leads; with --max-lead or "
+            "--like-forecast, aggregate the step axis instead (aggregate-temporal --time-dim step)."
         )
     if prediction_timedelta is None:
         prediction_timedelta = _DEFAULT_LEAD_DAYS
+    leads = (steps // pd.Timedelta("1D")).tolist() if on_step else prediction_timedelta
     print(
         f"clim-fetch: fetching {dataset!r} variable={variable!r} "
-        f"leads={leads if on_step else prediction_timedelta} (days) window={window}d",
+        f"leads={leads} (days) window={window}d",
         file=sys.stderr,
     )
     clim, is_pre_aggregated = _open_remote(dataset, variable, window)
     if on_step:
-        clim = _select_leads(clim, leads)
+        try:
+            clim = clim.sel(prediction_timedelta=steps.values)
+        except KeyError:
+            available = clim["prediction_timedelta"].values // np.timedelta64(1, "D")
+            raise UsageError(
+                f"leads {leads} (days) not all in this climatology; available: {available.tolist()}"
+            ) from None
+        clim = clim.rename({"init_time": "time", "prediction_timedelta": "step"})
     else:
         clim = _select_lead(clim, prediction_timedelta)
 
@@ -413,8 +409,8 @@ def fetch(
         clim = _roll_climatology(clim, mean_name, std_name, window, align)
 
     expanded = _expand_climatology(clim, start_time, end_time)
-    if inits is not None:
-        # Day-of-year values for each init's date, labelled with the forecast's own init times.
+    if on_step:
+        # Each init's date-of-year values, labelled with its own init time.
         expanded = expanded.sel(time=inits.normalize()).assign_coords(time=inits)
     expanded = expanded.load()
     expanded = expanded.drop_attrs(deep=False)
@@ -422,33 +418,26 @@ def fetch(
     # The mirrors keep no value for an init whose valid date runs past Dec 31,
     # so a lead of N days leaves Jan 1..Jan N empty. Never filled: say so.
     empty = expanded[mean_name].isnull().all(["latitude", "longitude"])
-    if on_step and empty.any():
-        inits = pd.DatetimeIndex(expanded["time"].values).strftime("%Y-%m-%d")
-        for init, row in zip(inits, empty.values, strict=True):
-            if row.any():
-                leads = (expanded["step"].values[row] // np.timedelta64(1, "D")).tolist()
-                print(
-                    f"clim-fetch: WARNING: init {init} has no climatology value anywhere "
-                    f"in the grid at leads {leads} (left NaN, not filled)",
-                    file=sys.stderr,
-                )
-    elif empty.any():
+    if on_step:
+        empty = empty.any("step")  # an init with any empty lead
+    if empty.any():
         dates = pd.DatetimeIndex(expanded["time"].values[empty.values]).strftime("%Y-%m-%d")
         print(
-            f"clim-fetch: WARNING: {len(dates)} of {expanded.sizes['time']} dates have "
-            f"no climatology value anywhere in the grid (left NaN, not filled): "
+            f"clim-fetch: WARNING: {len(dates)} of {expanded.sizes['time']} "
+            f"{'inits have no climatology value anywhere in the grid at one or more leads' if on_step else 'dates have no climatology value anywhere in the grid'} "
+            f"(left NaN, not filled): "
             f"{', '.join(dates)}",
             file=sys.stderr,
         )
-    if on_step and expanded.sizes["time"] == 1:
-        expanded = expanded.isel(time=0)  # one init: scalar time, as a forecast fetch writes
+    if on_step and scalar_time:
+        expanded = expanded.isel(time=0)  # scalar time, as the forecast has it
 
     expanded.attrs.update(
         Conventions="CF-1.13",
         weather_skills_source=f"sheerwater-mirror:{dataset}",
         climatology_dataset=dataset,
         climatology_variable=semantic_name,
-        climatology_prediction_timedelta_days=leads if on_step else prediction_timedelta,
+        climatology_prediction_timedelta_days=leads,
         climatology_window_days=window,
         **base_period,
     )

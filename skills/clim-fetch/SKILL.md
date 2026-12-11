@@ -40,7 +40,7 @@ An unmirrored pair (e.g. `era5` `tmp2m`) exits 1 and lists the available pairs.
 - `--dataset` — source id from the table.
 - `--start-time`, `--end-time` — inclusive calendar window; one output row per day. Required unless `--like-forecast` is given.
 - `--variable`, `-v` — variable from the table. Default: `precip`.
-- `--prediction-timedelta` — forecast lead in whole days; the climatology of the value valid that many days after an init date. Default: 0. Each row is labelled by its valid date. An unavailable lead exits 2 and lists the available ones.
+- `--prediction-timedelta` — forecast lead in whole days; the climatology of the value valid that many days after each init date. Default: 0. An unavailable lead exits 2 and lists the available ones.
 - `--max-lead` — every daily lead that ends by this one, as in the forecast fetchers: `28D` gives `step` 0 to 27 days. Each row is then an init date, with the leads on a `step` axis (see Forecast weeks). Not with `--prediction-timedelta`.
 - `--like-forecast` — a forecast Zarr to match: the output takes its init time(s) and its `step` values (whole days), on the same layout. Replaces `--start-time`, `--end-time`, `--prediction-timedelta` and `--max-lead`; pass `--bbox` as usual.
 - `--window` — average over this many days (1 = daily). Default: 1. Not with `--max-lead` or `--like-forecast`: aggregate `step` instead.
@@ -49,7 +49,7 @@ An unmirrored pair (e.g. `era5` `tmp2m`) exits 1 and lists the available pairs.
 - `--output`, `-o` — output Zarr, overwritten.
 
 ### Output
-- Dims `(latitude, longitude, time)`, one row per calendar day in the window. With `--max-lead` or `--like-forecast`: `(time, step, latitude, longitude)`, one `time` per init date, or `(step, latitude, longitude)` with scalar `time` for a single init, as a forecast fetch writes; `step` is the lead in days, and `step = 0` is the init day.
+- Dims `(latitude, longitude, time)`, one row per calendar day in the window. With `--max-lead` or `--like-forecast`: `(time, step, latitude, longitude)`, one `time` per init date, or `(step, latitude, longitude)` with scalar `time` for a single `--max-lead` init, as a forecast fetch writes (`--like-forecast` keeps the forecast's own `time` layout); `step` is the lead in days, and `step = 0` is the init day.
 - Variables `<var>_avg` (mean) and `<var>_std` (standard deviation), e.g. `precip_avg`, `precip_std`. Precip is `mm day-1`; `sst` and `tmp2m` are `degree_Celsius`; winds are `m/s`.
 - Each variable has `aggregation_period` `"<window> day"`; `data_interval` is `1 day`. Global attrs `climatology_dataset`, `climatology_variable`, `climatology_prediction_timedelta_days` (the lead, or the list of `step` leads), `climatology_window_days`.
 - `climatology_start_time` and `climatology_end_time` give the first and last dates the mirror averaged over (e.g. `1998-01-01` and `2024-12-31`), when the mirror records them; stderr prints them or says they are not recorded. For a known base period, or a dataset or variable not mirrored here, compute one with `climatology` from a multi-year daily fetch.
@@ -57,7 +57,7 @@ An unmirrored pair (e.g. `era5` `tmp2m`) exits 1 and lists the available pairs.
 ### Notes
 - Always pass `--bbox` for `chirps` and `imerg_final`; without it the whole global year is read (tens of GB).
 - Feb 29 is used only in leap years. Every year in the window gets the same values for the same month and day.
-- For `ecmwf_ifs` and `gefs` at lead N, Jan 1 to Jan N are NaN (with `--max-lead` or `--like-forecast`: inits whose lead N runs past Dec 31); stderr lists every date or init and lead with no value.
+- For `ecmwf_ifs` and `gefs` at lead N, Jan 1 to Jan N are NaN (with `--max-lead` or `--like-forecast`: inits whose lead N runs past Dec 31); stderr lists every date or init with no value.
 - With `--window` > 1, `_std` is `sqrt(mean(std²) / window)`, which assumes independent days and so is a lower bound; stderr warns.
 - Observation fetchers name the variable `precip` or `sst`, not `precip_avg`; rename the mean first (edit-coords `--rename precip_avg=precip`) before subtracting by name.
 

@@ -271,7 +271,10 @@ def test_max_lead_is_laid_out_like_a_forecast(tmp_path, mod, capsys):
     assert many["precip_avg"].dims == ("time", "step", "latitude", "longitude")
     assert many.sizes["time"] == 2
     err = capsys.readouterr().err
-    assert "init 2026-12-30 has no climatology value anywhere in the grid at leads [5, 6]" in err
+    assert (
+        "2 of 2 inits have no climatology value anywhere in the grid at one or more leads "
+        "(left NaN, not filled): 2026-12-30, 2026-12-31"
+    ) in err
 
 
 def test_like_copies_the_forecast_inits_and_steps(tmp_path, mod):
@@ -313,3 +316,164 @@ def test_bad_lead_options_exit_before_reading(tmp_path, mod, args):
         run_skill(mod.fetch, "--dataset", "ecmwf_ifs", *args, "-o", str(tmp_path / "out.zarr"))
     assert exc.value.code == 2
     opened.assert_not_called()
+
+
+def _forecast(path, times, steps, time_dim=True):
+    import numpy as np
+    import pandas as pd
+    import xarray as xr
+
+    steps = pd.to_timedelta(steps).values
+    times = pd.to_datetime(times)
+    if time_dim:
+        ds = xr.Dataset(
+            {"precip": (("time", "step"), np.zeros((len(times), len(steps))))},
+            coords={"time": times, "step": steps},
+        )
+    else:
+        ds = xr.Dataset(
+            {"precip": ("step", np.zeros(len(steps)))}, coords={"time": times[0], "step": steps}
+        )
+    ds.to_zarr(path)
+    return str(path)
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda p: str(p / "missing.zarr"),
+        lambda p: _forecast(p / "f.zarr", ["2026-11-28"], ["0h", "6h", "12h"]),  # sub-daily
+        lambda p: (
+            __import__("xarray")
+            .Dataset(
+                {"precip": ("time", [0.0])},
+                coords={"time": __import__("pandas").to_datetime(["2026-11-28"])},
+            )
+            .to_zarr(p / "obs.zarr")
+            and str(p / "obs.zarr")
+        ),  # no step
+        lambda p: (
+            __import__("xarray")
+            .Dataset(
+                {"precip": ("step", [0.0])},
+                coords={"step": __import__("pandas").to_timedelta(["1D"]).values},
+            )
+            .to_zarr(p / "notime.zarr")
+            and str(p / "notime.zarr")
+        ),  # no time
+    ],
+    ids=["missing", "sub-daily-steps", "no-step", "no-time"],
+)
+def test_bad_like_forecast_files_exit_before_reading(tmp_path, mod, build):
+    path = build(tmp_path)
+    with patch.object(mod, "_open_zarr_or_none") as opened, pytest.raises(SystemExit) as exc:
+        run_skill(
+            mod.fetch,
+            "--dataset",
+            "ecmwf_ifs",
+            "--like-forecast",
+            path,
+            "-o",
+            str(tmp_path / "o.zarr"),
+        )
+    assert exc.value.code == 2
+    opened.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--start-time", "2026-11-28", "--end-time", "2026-11-28", "--max-lead", "12D"],
+        "like",
+    ],
+    ids=["max-lead", "like-forecast"],
+)
+def test_leads_past_the_climatology_exit_and_list_available(tmp_path, mod, capsys, args):
+    if args == "like":
+        args = [
+            "--like-forecast",
+            _forecast(tmp_path / "f.zarr", ["2026-11-28"], ["8D", "9D", "10D"]),
+        ]
+    with pytest.raises(SystemExit) as exc:
+        _run_leads(mod, tmp_path / "o.zarr", *args)
+    assert exc.value.code == 2
+    assert "available: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("max_lead", "steps"),
+    [("7D", 7), ("168h", 7), ("7D12h", 7), ("1D", 1), ("25h", 1)],
+)
+def test_max_lead_keeps_leads_that_end_by_it(tmp_path, mod, max_lead, steps):
+    import numpy as np
+
+    out = _run_leads(
+        mod,
+        tmp_path / "o.zarr",
+        "--start-time",
+        "2026-11-28",
+        "--end-time",
+        "2026-11-28",
+        "--max-lead",
+        max_lead,
+    )
+    assert (out["step"].values // np.timedelta64(1, "D")).tolist() == list(range(steps))
+
+
+@pytest.mark.parametrize("max_lead", ["0D", "23h", "-3D"])
+def test_max_lead_shorter_than_a_day_exits(tmp_path, mod, max_lead):
+    with patch.object(mod, "_open_zarr_or_none") as opened, pytest.raises(SystemExit) as exc:
+        run_skill(
+            mod.fetch, "--dataset", "ecmwf_ifs", "--start-time", "2026-11-28", "--end-time", "2026-11-28",
+            "--max-lead", max_lead, "-o", str(tmp_path / "o.zarr"),
+        )  # fmt: skip
+    assert exc.value.code == 2
+    opened.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("init", "doy_date"), [("2028-02-29", "1904-02-29"), ("2027-03-01", "1904-03-01")]
+)
+def test_leap_day_inits_use_their_own_day(tmp_path, mod, init, doy_date):
+    import pandas as pd
+
+    out = _run_leads(
+        mod, tmp_path / "o.zarr", "--start-time", init, "--end-time", init, "--max-lead", "3D"
+    )
+    doy = pd.Timestamp(doy_date).day_of_year
+    assert out["precip_avg"].isel(latitude=0, longitude=0).values.tolist() == [
+        doy * 100 + n for n in range(3)
+    ]
+
+
+def test_like_forecast_keeps_the_forecast_time_layout(tmp_path, mod):
+    """A scalar init stays scalar; a length-1 time dim stays a dim, so difference lines up."""
+    scalar = _forecast(tmp_path / "s.zarr", ["2026-11-28"], ["0D", "1D"], time_dim=False)
+    dim = _forecast(tmp_path / "d.zarr", ["2026-11-28"], ["0D", "1D"])
+    assert (
+        "time"
+        not in _run_leads(mod, tmp_path / "o1.zarr", "--like-forecast", scalar)["precip_avg"].dims
+    )
+    assert _run_leads(mod, tmp_path / "o2.zarr", "--like-forecast", dim)["precip_avg"].dims == (
+        "time", "step", "latitude", "longitude",
+    )  # fmt: skip
+
+
+def test_max_lead_over_many_inits(tmp_path, mod):
+    import pandas as pd
+
+    out = _run_leads(
+        mod,
+        tmp_path / "o.zarr",
+        "--start-time",
+        "2026-11-01",
+        "--end-time",
+        "2026-11-30",
+        "--max-lead",
+        "3D",
+    )
+    assert out.sizes["time"] == 30 and out.sizes["step"] == 3
+    doy = pd.Timestamp("1904-11-15").day_of_year
+    assert out["precip_avg"].sel(time="2026-11-15").isel(
+        latitude=0, longitude=0
+    ).values.tolist() == [doy * 100 + n for n in range(3)]
