@@ -212,3 +212,72 @@ def test_rfe_reads_its_mirror_key(tmp_path, mod):
     out = xr.open_zarr(tmp_path / "out.zarr")
     assert out.attrs["climatology_dataset"] == "rfe"
     assert float(out["precip_avg"].isel(time=0).mean()) == 1.0
+
+
+def test_lead_range_is_laid_out_like_a_forecast(tmp_path, mod, capsys):
+    """A lead range keeps time = init date and puts the leads on step, so lead N
+    is the init's own lead-N value, not another init's valid-date value."""
+    import numpy as np
+    import pandas as pd
+    import xarray as xr
+
+    inits = pd.date_range("1904-01-01", "1904-12-31", freq="D")
+    leads = np.arange(0, 10)
+    # value = init day-of-year * 100 + lead, so a wrong init or lead shows up.
+    values = (inits.day_of_year.to_numpy()[:, None] * 100 + leads[None, :]).astype("float32")
+    values = np.broadcast_to(values[:, :, None, None], (len(inits), len(leads), 2, 2)).copy()
+    values[-3:, 5:] = np.nan  # lead 5+ from Dec 29..31 runs past Dec 31
+    source = xr.Dataset(
+        {
+            "avg": (("init_time", "prediction_timedelta", "lat", "lon"), values),
+            "std": (("init_time", "prediction_timedelta", "lat", "lon"), values),
+        },
+        coords={
+            "init_time": inits,
+            "prediction_timedelta": leads.astype("timedelta64[D]").astype("timedelta64[ns]"),
+            "lat": [0.0, 1.5],
+            "lon": [36.0, 37.5],
+        },
+        attrs={"variable": "precip", "units": "mm / day"},
+    )
+
+    def run(start, end, out):
+        with patch.object(mod, "_open_zarr_or_none", return_value=source):
+            run_skill(
+                mod.fetch, "--dataset", "ecmwf_ifs", "--prediction-timedelta", "2-6",
+                "--start-time", start, "--end-time", end, "-o", str(out),
+            )  # fmt: skip
+        return xr.open_zarr(out)
+
+    one = run("2026-11-28", "2026-11-28", tmp_path / "one.zarr")
+    assert one["precip_avg"].dims == ("step", "latitude", "longitude")
+    assert pd.Timestamp(one["time"].values) == pd.Timestamp("2026-11-28")
+    assert (one["step"].values // np.timedelta64(1, "D")).tolist() == [2, 3, 4, 5, 6]
+    doy = pd.Timestamp("1904-11-28").day_of_year
+    assert one["precip_avg"].isel(latitude=0, longitude=0).values.tolist() == [
+        doy * 100 + n for n in range(2, 7)
+    ]
+    assert one.attrs["climatology_prediction_timedelta_days"] == "2-6"
+    assert one["precip_avg"].attrs["aggregation_period"] == "1 day"
+
+    many = run("2026-12-30", "2026-12-31", tmp_path / "many.zarr")
+    assert many["precip_avg"].dims == ("time", "step", "latitude", "longitude")
+    assert many.sizes["time"] == 2
+    err = capsys.readouterr().err
+    assert "init 2026-12-30 has no climatology value anywhere in the grid at leads [5, 6]" in err
+
+
+@pytest.mark.parametrize("args", [["--prediction-timedelta", "0-27", "--window", "7"],
+                                  ["--prediction-timedelta", "5-2"],
+                                  ["--prediction-timedelta", "week"]])  # fmt: skip
+def test_bad_lead_range_exits_before_reading(tmp_path, mod, args):
+    with (
+        patch.object(mod, "_open_zarr_or_none") as opened,
+        pytest.raises(SystemExit) as exc,
+    ):
+        run_skill(
+            mod.fetch, "--dataset", "ecmwf_ifs", "--start-time", "2026-11-28",
+            "--end-time", "2026-11-28", *args, "-o", str(tmp_path / "out.zarr"),
+        )  # fmt: skip
+    assert exc.value.code == 2
+    opened.assert_not_called()

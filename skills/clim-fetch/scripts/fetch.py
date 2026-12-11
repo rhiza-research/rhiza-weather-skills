@@ -14,6 +14,8 @@
 # select one ``--prediction-timedelta`` lead (``time = init_time + lead``),
 # optionally roll up to a coarser ``--window`` (days), then expand onto every
 # day in ``--start-time``/``--end-time``, repeating rows across years as needed.
+# A lead range A-B instead keeps ``time = init_time`` and puts the leads on a
+# ``step`` axis, so each requested date is an init date.
 
 from __future__ import annotations
 
@@ -34,7 +36,7 @@ from weather_skills_core.units import (
 )
 
 # Auto-populated by the version-bump CI workflow. Do not edit manually.
-_SKILL_VERSION = "0.0.17"
+_SKILL_VERSION = "0.0.18"
 
 # Public GCS mirror. Object keys, one convention for every window (daily is
 # just window=1): climatologies/<dataset>_<variable>_<window>d.zarr
@@ -153,6 +155,33 @@ def _select_lead(clim: xr.Dataset, lead_days: int) -> xr.Dataset:
     return clim
 
 
+def _select_leads(clim: xr.Dataset, first: int, last: int) -> xr.Dataset:
+    """Keep leads first..last on a ``step`` axis; ``time`` stays the init date."""
+    available = clim["prediction_timedelta"].values.astype("timedelta64[D]").astype(int).tolist()
+    missing = [d for d in range(first, last + 1) if d not in available]
+    if missing:
+        raise UsageError(
+            f"--prediction-timedelta {first}-{last}: leads {missing} not in this climatology; "
+            f"available (days): {sorted(available)}"
+        )
+    clim = clim.isel(prediction_timedelta=[available.index(d) for d in range(first, last + 1)])
+    return clim.rename({"init_time": "time", "prediction_timedelta": "step"})
+
+
+def _parse_leads(text: str) -> tuple[int, int]:
+    """``"N"`` -> (N, N); ``"A-B"`` -> (A, B), inclusive."""
+    try:
+        first, _, last = text.partition("-")
+        first, last = int(first), int(last or first)
+    except ValueError:
+        raise UsageError(
+            f"--prediction-timedelta must be whole days, N or A-B; got {text!r}"
+        ) from None
+    if first < 0 or last < first:
+        raise UsageError(f"--prediction-timedelta range must be 0 <= A <= B; got {text!r}")
+    return first, last
+
+
 def _pad_circular(clim: xr.Dataset, window: int) -> xr.Dataset:
     """Wrap ``window`` days from each end of the 366-day cycle onto the
     opposite side, shifted by a full cycle so ``time`` stays monotonic.
@@ -242,9 +271,12 @@ def _expand_climatology(clim: xr.Dataset, start, end) -> xr.Dataset:
 )
 @weather_skill.argument(
     "--prediction-timedelta",
-    type=int,
-    default=_DEFAULT_LEAD_DAYS,
-    help=f"Forecast lead in whole days to select (default: {_DEFAULT_LEAD_DAYS}).",
+    default=str(_DEFAULT_LEAD_DAYS),
+    help=(
+        f"Forecast lead in whole days (default: {_DEFAULT_LEAD_DAYS}), or an "
+        "inclusive range A-B: then each date is an init date and the leads "
+        "go on a step axis, laid out like a forecast."
+    ),
 )
 @weather_skill.argument(
     "--window",
@@ -273,13 +305,23 @@ def fetch(
     """Fetch a precomputed daily climatology (mean and standard deviation) laid onto a date range as a weather-skills Zarr."""
     if window < 1:
         raise UsageError(f"--window must be >= 1; got {window}")
+    first_lead, last_lead = _parse_leads(prediction_timedelta)
+    lead_range = "-" in prediction_timedelta
+    if lead_range and window > 1:
+        raise UsageError(
+            "--window rolls over calendar dates, not leads; with a lead range, "
+            "aggregate the step axis instead (aggregate-temporal --time-dim step)."
+        )
     print(
         f"clim-fetch: fetching {dataset!r} variable={variable!r} "
         f"prediction_timedelta={prediction_timedelta}d window={window}d align={align!r}",
         file=sys.stderr,
     )
     clim, is_pre_aggregated = _open_remote(dataset, variable, window)
-    clim = _select_lead(clim, prediction_timedelta)
+    if lead_range:
+        clim = _select_leads(clim, first_lead, last_lead)
+    else:
+        clim = _select_lead(clim, first_lead)
 
     semantic_name = clim.attrs.get("variable", variable)
     # The years the mirror averaged over, when it records them (not all do).
@@ -323,10 +365,9 @@ def fetch(
                 "hardcoded in _KNOWN_UNITS)."
             )
         clim[name].attrs["units"] = fallback_units
-    clim = to_standard_units(clim, variables=[mean_name, std_name])
-
     if bbox is not None:
-        clim = bbox_subset(clim, bbox)
+        clim = bbox_subset(clim, bbox)  # before unit conversion, which loads what it touches
+    clim = to_standard_units(clim, variables=[mean_name, std_name])
 
     if window > 1 and not is_pre_aggregated:
         clim = _roll_climatology(clim, mean_name, std_name, window, align)
@@ -337,7 +378,17 @@ def fetch(
     # The mirrors keep no value for an init whose valid date runs past Dec 31,
     # so a lead of N days leaves Jan 1..Jan N empty. Never filled: say so.
     empty = expanded[mean_name].isnull().all(["latitude", "longitude"])
-    if empty.any():
+    if lead_range and empty.any():
+        inits = pd.DatetimeIndex(expanded["time"].values).strftime("%Y-%m-%d")
+        for init, row in zip(inits, empty.values, strict=True):
+            if row.any():
+                leads = (expanded["step"].values[row] // np.timedelta64(1, "D")).tolist()
+                print(
+                    f"clim-fetch: WARNING: init {init} has no climatology value anywhere "
+                    f"in the grid at leads {leads} (left NaN, not filled)",
+                    file=sys.stderr,
+                )
+    elif empty.any():
         dates = pd.DatetimeIndex(expanded["time"].values[empty.values]).strftime("%Y-%m-%d")
         print(
             f"clim-fetch: WARNING: {len(dates)} of {expanded.sizes['time']} dates have "
@@ -345,20 +396,22 @@ def fetch(
             f"{', '.join(dates)}",
             file=sys.stderr,
         )
+    if lead_range and expanded.sizes["time"] == 1:
+        expanded = expanded.isel(time=0)  # one init: scalar time, as a forecast fetch writes
 
     expanded.attrs.update(
         Conventions="CF-1.13",
         weather_skills_source=f"sheerwater-mirror:{dataset}",
         climatology_dataset=dataset,
         climatology_variable=semantic_name,
-        climatology_prediction_timedelta_days=prediction_timedelta,
+        climatology_prediction_timedelta_days=prediction_timedelta if lead_range else first_lead,
         climatology_window_days=window,
         **base_period,
     )
     for name in (mean_name, std_name):
         expanded[name].attrs[AGGREGATION_PERIOD_ATTR] = f"{window} day"
     stamp_cf_attrs(expanded)
-    return stamp_data_interval(expanded, period="1 day")
+    return stamp_data_interval(expanded, period="1 day", dim="step" if lead_range else None)
 
 
 if __name__ == "__main__":
