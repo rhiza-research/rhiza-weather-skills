@@ -31,7 +31,7 @@ uv tool install --force --reinstall git+https://github.com/rhiza-research/weathe
 # explicit bbox rather than via resolve-region (which is country-level).
 weather-skills-fetchers ecmwf-fetch  --date  "$INIT_DATE"  --bbox=23/-20/-37/59 --output "$OUT/ecmwf.zarr"
 weather-skills-fetchers imerg-fetch  --start-time "$START_DATE" --end-time "$END_DATE" --output "$OUT/imerg.zarr"
-weather-skills-fetchers chirps-fetch --start-time "$START_DATE" --end-time "$END_DATE" --output "$OUT/chirps.zarr"
+weather-skills-fetchers dynamical-fetch --dataset ucsb-chc-chirps-analysis-preliminary --start-time "$START_DATE" --end-time "$END_DATE" -v precip --output "$OUT/chirps.zarr"
 
 for COUNTRY in "${COUNTRIES[@]}"; do
     d="$OUT/$COUNTRY"
