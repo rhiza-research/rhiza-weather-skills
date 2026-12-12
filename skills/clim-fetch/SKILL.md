@@ -49,7 +49,7 @@ An unmirrored pair (e.g. `era5` `tmp2m`) exits 1 and lists the available pairs.
 - `--output`, `-o` — output Zarr, overwritten.
 
 ### Output
-- Dims `(latitude, longitude, time)`, one row per calendar day in the window. With `--max-lead` or `--like-forecast`: `(time, step, latitude, longitude)`, one `time` per init date, or `(step, latitude, longitude)` with scalar `time` for a single `--max-lead` init, as a forecast fetch writes (`--like-forecast` keeps the forecast's own `time` layout); `step` is the lead in days, and `step = 0` is the init day.
+- Dims `(latitude, longitude, time)`, one row per calendar day in the window. With `--max-lead` or `--like-forecast`: `(time, step, latitude, longitude)`, one `time` per init date, or `(step, latitude, longitude)` with scalar `time` for a single `--max-lead` init, as a forecast fetch writes (`--like-forecast` keeps the forecast's own `time` layout); `step = s` is the daily mean over `[init + s, init + s + 1 day)`, so `step = 0` is the first forecast day (lead day 1).
 - Variables `<var>_avg` (mean) and `<var>_std` (standard deviation), e.g. `precip_avg`, `precip_std`. Precip is `mm day-1`; `sst` and `tmp2m` are `degree_Celsius`; winds are `m/s`.
 - Each variable has `aggregation_period` `"<window> day"`; `data_interval` is `1 day`. Global attrs `climatology_dataset`, `climatology_variable`, `climatology_prediction_timedelta_days` (the lead, or the list of `step` leads), `climatology_window_days`.
 - `climatology_start_time` and `climatology_end_time` give the first and last dates the mirror averaged over (e.g. `1998-01-01` and `2024-12-31`), when the mirror records them; stderr prints them or says they are not recorded. For a known base period, or a dataset or variable not mirrored here, compute one with `climatology` from a multi-year daily fetch.
@@ -78,6 +78,6 @@ Writes daily CHIRPS `precip_avg` / `precip_std` over Kenya for October–Decembe
 ```bash
 uv run ${CLAUDE_SKILL_DIR}/scripts/fetch.py --dataset ecmwf_ifs --like-forecast ecmwf_fc.zarr --bbox 20/20/-20/80 -o ecmwf_clim_leads.zarr
 ```
-Without the forecast file, `--start-time 2026-11-28 --end-time 2026-11-28 --max-lead 28D` gives the same init and steps 0–27 days. Then aggregate-temporal `--period weekly --time-dim step` gives weeks 1–4 at `step` 0, 7, 14 and 21 days, matching the forecast's weekly steps; after renaming `precip_avg` to `precip` (see Notes), difference subtracts week by week. `step = s` is the day `init + s`, as in dynamical-fetch forecasts.
+Without the forecast file, `--start-time 2026-11-28 --end-time 2026-11-28 --max-lead 28D` gives the same init and steps 0–27 days. Then aggregate-temporal `--period weekly --time-dim step` gives weeks 1–4 at `step` 0, 7, 14 and 21 days, matching the forecast's weekly steps; after renaming `precip_avg` to `precip` (see Notes), difference subtracts week by week. The steps line up with dynamical-fetch daily forecasts, whose `step` also marks the start of each day.
 
 Each `ecmwf_ifs` lead is stored as one whole-globe chunk (about 35 MB per variable), so `--bbox` does not shrink the download: 28 leads read about 2 GB.
