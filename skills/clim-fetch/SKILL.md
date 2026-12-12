@@ -18,7 +18,7 @@ Reads a day-of-year climatology and gives each date in the requested window the 
 
 ```bash
 uv run ${CLAUDE_SKILL_DIR}/scripts/fetch.py --dataset ID --start-time YYYY-MM-DD --end-time YYYY-MM-DD -o OUT.zarr \
-  [-v VAR] [--prediction-timedelta DAYS | --max-lead DURATION] [--window DAYS] [--align left|right|center] [--bbox N/W/S/E]
+  [-v VAR] [--prediction-timedelta DAYS | --max-lead DURATION] [--bbox N/W/S/E]
 uv run ${CLAUDE_SKILL_DIR}/scripts/fetch.py --dataset ID --like-forecast FORECAST.zarr -o OUT.zarr [-v VAR] [--bbox N/W/S/E]
 ```
 
@@ -43,22 +43,19 @@ An unmirrored pair (e.g. `era5` `tmp2m`) exits 1 and lists the available pairs.
 - `--prediction-timedelta` — forecast lead in whole days; the climatology of the value valid that many days after each init date. Default: 0. An unavailable lead exits 2 and lists the available ones.
 - `--max-lead` — every daily lead that ends by this one, as in the forecast fetchers: `28D` gives `step` 0 to 27 days. Each row is then an init date, with the leads on a `step` axis (see Forecast weeks). Not with `--prediction-timedelta`.
 - `--like-forecast` — a forecast Zarr to match: the output takes its init time(s) and its `step` values (whole days), on the same layout. Replaces `--start-time`, `--end-time`, `--prediction-timedelta` and `--max-lead`; pass `--bbox` as usual.
-- `--window` — average over this many days (1 = daily). Default: 1. Not with `--max-lead` or `--like-forecast`: aggregate `step` instead.
-- `--align` — where each `--window` average is labelled: `left` (the window starts on the date), `right`, or `center`. Default: `left`. No effect with `--window 1` or when a pre-averaged store exists.
 - `--bbox` — `N/W/S/E` decimal degrees. Omit for the full grid.
 - `--output`, `-o` — output Zarr, overwritten.
 
 ### Output
 - Dims `(latitude, longitude, time)`, one row per calendar day in the window. With `--max-lead` or `--like-forecast`: `(time, step, latitude, longitude)`, one `time` per init date, or `(step, latitude, longitude)` with scalar `time` for a single `--max-lead` init, as a forecast fetch writes (`--like-forecast` keeps the forecast's own `time` layout); `step = s` is the daily mean over `[init + s, init + s + 1 day)`, so `step = 0` is the first forecast day (lead day 1).
 - Variables `<var>_avg` (mean) and `<var>_std` (standard deviation), e.g. `precip_avg`, `precip_std`. Precip is `mm day-1`; `sst` and `tmp2m` are `degree_Celsius`; winds are `m/s`.
-- Each variable has `aggregation_period` `"<window> day"`; `data_interval` is `1 day`. Global attrs `climatology_dataset`, `climatology_variable`, `climatology_prediction_timedelta_days` (the lead, or the list of `step` leads), `climatology_window_days`.
+- Each variable has `aggregation_period` and `data_interval` `1 day`. Global attrs `climatology_dataset`, `climatology_variable`, `climatology_prediction_timedelta_days` (the lead, or the list of `step` leads).
 - `climatology_start_time` and `climatology_end_time` give the first and last dates the mirror averaged over (e.g. `1998-01-01` and `2024-12-31`), when the mirror records them; stderr prints them or says they are not recorded. For a known base period, or a dataset or variable not mirrored here, compute one with `climatology` from a multi-year daily fetch.
 
 ### Notes
 - Always pass `--bbox` for `chirps` and `imerg_final`; without it the whole global year is read (tens of GB).
 - Feb 29 is used only in leap years. Every year in the window gets the same values for the same month and day.
 - For `ecmwf_ifs` and `gefs` at lead N, Jan 1 to Jan N are NaN (with `--max-lead` or `--like-forecast`: inits whose lead N runs past Dec 31); stderr lists every date or init with no value.
-- With `--window` > 1, `_std` is `sqrt(mean(std²) / window)`, which assumes independent days and so is a lower bound; stderr warns.
 - Observation fetchers name the variable `precip` or `sst`, not `precip_avg`; rename the mean first (edit-coords `--rename precip_avg=precip`) before subtracting by name.
 
 ### Example
@@ -70,9 +67,9 @@ Writes daily CHIRPS `precip_avg` / `precip_std` over Kenya for October–Decembe
 
 ## Details
 
-**Source.** Each climatology is `gs://sheerwater-public-datalake/climatologies/<dataset>_<variable>_<window>d.zarr`. For `--window` > 1 the skill first tries a matching pre-averaged store and otherwise averages the daily one itself, wrapping Dec 31 onto Jan 1 so windows near the year end are full.
+**Source.** Each climatology is `gs://sheerwater-public-datalake/climatologies/<dataset>_<variable>_1d.zarr`.
 
-**Weekly totals.** `--window 7` gives the average daily rate over the 7 days starting on each date, still one row per day. For a climatology of weekly totals in mm, keep one row per week (every 7th date), then multiply each rate by 7 days. Both `_avg` and `_std` scale the same way.
+**Weekly means.** For weekly or rolling means of the daily climatology, run aggregate-temporal on its output (`--period weekly`, or `--window '7 day'` for one 7-day mean per date). Pass `-v precip_avg` (or the variable's own `_avg`): averaging daily `_std` values does not give a weekly standard deviation.
 
 **Forecast weeks.** For a climatology matched to a forecast's leads, fetch the forecast only as far as you need it (dynamical-fetch `--max-lead 28D` for weeks 1–4), pass it with `--like-forecast`, then aggregate `step` the same way as the forecast:
 ```bash

@@ -300,7 +300,6 @@ def test_like_copies_the_forecast_inits_and_steps(tmp_path, mod):
 
 
 @pytest.mark.parametrize("args", [
-    ["--start-time", "2026-11-28", "--end-time", "2026-11-28", "--max-lead", "28D", "--window", "7"],
     ["--start-time", "2026-11-28", "--end-time", "2026-11-28", "--max-lead", "12h"],
     ["--start-time", "2026-11-28", "--end-time", "2026-11-28", "--max-lead", "week"],
     ["--start-time", "2026-11-28", "--end-time", "2026-11-28", "--max-lead", "7D",
