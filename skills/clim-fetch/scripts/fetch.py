@@ -337,6 +337,8 @@ def fetch(
             f"{', '.join(dates)}",
             file=sys.stderr,
         )
+    if on_step:
+        expanded = expanded.transpose("time", "step", ...)  # forecast dim order
     if on_step and scalar_time:
         expanded = expanded.isel(time=0)  # scalar time, as the forecast has it
 
