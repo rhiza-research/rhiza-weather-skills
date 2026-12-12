@@ -36,7 +36,7 @@ from weather_skills_core.units import (
 )
 
 # Auto-populated by the version-bump CI workflow. Do not edit manually.
-_SKILL_VERSION = "0.0.18"
+_SKILL_VERSION = "0.0.19"
 
 # Public GCS mirror. Object keys: climatologies/<dataset>_<variable>_1d.zarr
 _BUCKET = "sheerwater-public-datalake"
