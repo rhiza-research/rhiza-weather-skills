@@ -25,7 +25,7 @@ format so the output of one skill feeds the next. The skills live in these repos
 | [weather-skills/weather-skills](https://github.com/weather-skills/weather-skills) | Transforms (clip, aggregate, convert, verify, …) and general tools (`resolve-region`, `resolve-time`, `inspect-zarr`, `provenance`) |
 | [rhiza-research/weather-skills-fetchers](https://github.com/rhiza-research/weather-skills-fetchers) | Data fetchers (`dynamical-fetch`, `ecmwf-fetch`, `tahmo-fetch`, …) |
 | [weather-skills/weather-skills-plotting](https://github.com/weather-skills/weather-skills-plotting) | `plot` and `report-dashboard`: maps, time series, animations, reports and dashboards |
-| [rhiza-research/rhiza-weather-skills](https://github.com/rhiza-research/rhiza-weather-skills) (this repo) | `clim-fetch`, `hindcast-fetch` and `submit-feedback` |
+| [rhiza-research/rhiza-weather-skills](https://github.com/rhiza-research/rhiza-weather-skills) (this repo) | `clim-fetch`, `hindcast-fetch`, `rhiza-decision-brief` and `submit-feedback` |
 | [weather-skills/weather-skills-core](https://github.com/weather-skills/weather-skills-core) | The shared library and the standard Zarr dataset format every skill reads and writes |
 | [weather-skills/weather-skills-catalog](https://github.com/weather-skills/weather-skills-catalog) | The catalog of skills from every provider, and the `weather-skills` Claude Code plugin and its agents |
 
@@ -35,6 +35,7 @@ format so the output of one skill feeds the next. The skills live in these repos
 |---|---|
 | `clim-fetch` | Climatology (mean + std) for a `--dataset` (`imerg_final`, `era5`, `chirps`, `ecmwf_ifs`, `oisst`, …), at a selected `--prediction-timedelta` lead, expanded to a `--start-time`/`--end-time` window, or laid out like a forecast with `--max-lead` / `--like-forecast` → Zarr. OISST SST is `--dataset oisst --variable sst`. |
 | `hindcast-fetch` | ECMWF (inits 1996–2025), GEFS (1998–2019) or Cumulus (1996 to 2026-08-31) subseasonal hindcasts for one or more ranges of init dates → multi-init forecast Zarr of daily precip, 2 m temperature and (ECMWF) SST. ECMWF and GEFS need no credentials; Cumulus does. |
+| `rhiza-decision-brief` | Copy the Rhiza Research decision-brief template and logo into the working directory, to fill in and render to HTML or PDF with `report-dashboard`. |
 | `submit-feedback` | Build a length-checked prefilled GitHub new-issue URL the user clicks to file feedback under their own account. Holds no token, makes no network call, creates no issue itself. |
 
 ## Install
