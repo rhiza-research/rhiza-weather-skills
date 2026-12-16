@@ -42,6 +42,8 @@ HEADER_UNITS = re.compile(r"^\s*(?P<name>.+?)\s*(\[(?P<u1>[^\]]*)\]|\((?P<u2>[^)
 # Written like a date: 20260229, 2026-02-29, 29/02/2026, 2026/2/29 (with or without a time).
 DATE_SHAPE = re.compile(r"^(\d{8}|\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4})(\s.*)?$")
 DECIMAL_COMMA = re.compile(r"^[+-]?\d+,\d+$")
+# A day of the month alone, as a met-service sheet heads its day columns: 15th, 1st.
+ORDINAL_DAY = re.compile(r"^(\d{1,2})(st|nd|rd|th)$", re.IGNORECASE)
 
 
 def _empty(cell):
@@ -94,17 +96,23 @@ def _read_grid(path, sheet):
     return pd.DataFrame([r + [""] * (width - len(r)) for r in rows], dtype=object)
 
 
-def _parse_dates(cells, date_format):
+def _parse_dates(cells, date_format, month=None):
     """Cells -> (Timestamps, written like a date). A cell written like a date that is no
-    day of the calendar (20260229) is NaT but written like a date."""
+    day of the calendar (20260229, 31st of November) is NaT but written like a date. A day
+    alone (15th) is a date in --month, NaT without one."""
     cells = pd.Series(list(cells), dtype=object)
     out = pd.Series(pd.NaT, index=cells.index, dtype="datetime64[ns]")
     native = cells.map(lambda c: isinstance(c, (dt.date, pd.Timestamp)))
     if native.any():
         out[native] = pd.to_datetime(list(cells[native]))
     text = cells.map(_text)
+    days = text.str.extract(ORDINAL_DAY)[0]
+    if month is not None and days.notna().any():
+        out[days.notna()] = pd.to_datetime(
+            month + "-" + days[days.notna()].str.zfill(2), format="%Y-%m-%d", errors="coerce"
+        )
     shaped = ~native & text.str.match(DATE_SHAPE)
-    looks = native | shaped
+    looks = native | shaped | days.notna()
     if not shaped.any():
         return out, looks
     text = text[shaped]
@@ -139,7 +147,7 @@ def _parse_dates(cells, date_format):
     return out, looks
 
 
-def _layout(grid, date_format):
+def _layout(grid, date_format, month, columns):
     """Find the dates and the stations. Returns (long, sites): long has station_id, time,
     variable, value as written; sites has one row per station of latitude/longitude/elevation
     cells as written."""
@@ -147,7 +155,7 @@ def _layout(grid, date_format):
     grid = grid.loc[filled.any(axis=1), filled.any(axis=0)].reset_index(drop=True)
     grid.columns = range(grid.shape[1])
     filled = ~grid.map(_empty)
-    looks = grid.apply(lambda col: _parse_dates(col, date_format)[1].set_axis(col.index))
+    looks = grid.apply(lambda col: _parse_dates(col, date_format, month)[1].set_axis(col.index))
     down = looks.sum() / filled.sum().clip(lower=1)
     across = looks.sum(axis=1) / filled.sum(axis=1).clip(lower=1)
     date_col = down.idxmax() if down.max() >= 0.5 and looks.sum().max() >= 2 else None
@@ -157,13 +165,31 @@ def _layout(grid, date_format):
             "found no column or row of dates (YYYY-MM-DD, YYYYMMDD, DD/MM/YYYY or Excel dates); "
             "pass --date-format if they are written another way"
         )
-    if date_row is not None and (
+    across = date_row is not None and (
         date_col is None or looks.loc[date_row].sum() > looks[date_col].sum()
-    ):
+    )
+    axis = (grid.loc[date_row] if across else grid[date_col]).map(_text)
+    alone = axis[axis.str.fullmatch(ORDINAL_DAY)]
+    if month is None and len(alone):
+        raise UsageError(
+            f"the dates are days of the month alone ({alone.iloc[0]}, ...); pass --month YYYY-MM"
+        )
+    if across:
         # One row per station, one column per day: a met-service monthly sheet.
         header = grid.loc[date_row]
         day_cols = [c for c in grid.columns if looks.loc[date_row, c]]
         labels = {c: _role(header[c]) for c in grid.columns if c not in day_cols}
+        if columns:
+            # Names for the columns beside the days, left to right, where the header has none.
+            names = [n.strip() for n in columns.split(",")]
+            if len(names) != len(labels):
+                raise UsageError(
+                    f"--columns has {len(names)} names for the {len(labels)} columns beside "
+                    "the days"
+                )
+            labels = {
+                c: ROLES.get(_clean(n)[0].lower()) for c, n in zip(labels, names, strict=True)
+            }
         station_col = next((c for c, r in labels.items() if r == "station_id"), None)
         if station_col is None:
             text_cols = [c for c, r in labels.items() if r is None]
@@ -249,6 +275,14 @@ def _layout(grid, date_format):
     help="NAME=UNITS for a variable whose header has none, e.g. precip=mm.",
 )
 @weather_skill.argument("--date-format", help="strftime format of the dates, e.g. %%d/%%m/%%Y.")
+@weather_skill.argument(
+    "--month", help="YYYY-MM of a sheet whose days are headed by the day alone (15th, 16th)."
+)
+@weather_skill.argument(
+    "--columns",
+    help="Names of the columns beside the days, left to right, for a sheet whose header leaves "
+    "them blank, e.g. lon,lat,station.",
+)
 @weather_skill.argument("--na-value", action="append", help="Code meaning missing, e.g. -99.")
 @weather_skill.argument(
     "--replace", action="append", help="TEXT=NUMBER for a cell code, e.g. tr=0."
@@ -267,6 +301,8 @@ def station_csv_io(
     variable,
     units,
     date_format,
+    month,
+    columns,
     na_value,
     replace,
     max_drop,
@@ -291,7 +327,9 @@ def station_csv_io(
             raise UsageError(f"--units expects NAME=UNITS, e.g. precip=mm; got {spec!r}")
         unit_of[name.strip()] = unit.strip()
 
-    long, sites = _layout(_read_grid(csv, sheet), date_format)
+    if month is not None and not re.fullmatch(r"\d{4}-\d{2}", month):
+        raise UsageError(f"--month is YYYY-MM, e.g. 2026-10; got {month!r}")
+    long, sites = _layout(_read_grid(csv, sheet), date_format, month, columns)
     if stations is not None:
         # Locations from their own sheet replace any in the data sheet.
         grid = _read_grid(stations, None)
@@ -312,7 +350,7 @@ def station_csv_io(
 
     # Dates.
     long["raw_time"] = long["time"].map(_text)
-    long["time"], looks = _parse_dates(long["time"], date_format)
+    long["time"], looks = _parse_dates(long["time"], date_format, month)
     has_value = long["value"].map(_text) != ""
     for reason, rows in (
         ("dates that do not exist", long["time"].isna() & looks),
@@ -377,7 +415,8 @@ def station_csv_io(
     if not {"latitude", "longitude"} <= set(sites.columns):
         raise UsageError(
             "found no station locations (lat/lon columns, or LAT/LON rows above the dates); "
-            "pass --stations with a sheet of station, lat, lon"
+            "name unlabelled columns with --columns (e.g. lon,lat,station), or pass --stations "
+            "with a sheet of station, lat, lon"
         )
     sites["longitude"] = ((sites["longitude"] + 180) % 360) - 180
     located = sites["latitude"].between(-90, 90) & sites["longitude"].notna()

@@ -151,3 +151,28 @@ def test_ambiguous_day_month_order_exits_2(tmp_path, station_csv_io, capsys):
     assert "--date-format" in capsys.readouterr().err
     res = _read(station_csv_io, src, tmp_path, "--date-format", "%m/%d/%Y")
     assert str(res["time"].values[0])[:10] == "2026-03-10"
+
+
+def test_day_headers_with_month_and_unlabelled_columns(tmp_path, station_csv_io, capsys):
+    # A met-service weekly sheet: no header over lon, lat and station; days as 15th, 16th.
+    src = tmp_path / "in.xlsx"
+    pd.DataFrame(
+        [
+            [None, None, None, "15th", "16th", "17th"],
+            [35.6, 3.1, "LODWAR", 0, "tr", 1.0],
+            [39.1, 3.5, "MOYALE", 4.1, 0.1, None],
+        ]
+    ).to_excel(src, header=False, index=False)
+    _exits_2(station_csv_io, "--csv", str(src), "-o", str(tmp_path / "x.zarr"))
+    assert "pass --month YYYY-MM" in capsys.readouterr().err
+    _exits_2(
+        station_csv_io, "--csv", str(src), "-o", str(tmp_path / "x.zarr"), "--month", "2026-10"
+    )
+    assert "--columns" in capsys.readouterr().err
+    res = _read(
+        station_csv_io, src, tmp_path, "--month", "2026-10", "--columns", "lon,lat,station",
+        "--replace", "tr=0",
+    )  # fmt: skip
+    assert [str(t)[:10] for t in res["time"].values] == ["2026-10-15", "2026-10-16", "2026-10-17"]
+    assert float(res["longitude"].sel(station_id="MOYALE")) == pytest.approx(39.1)
+    np.testing.assert_allclose(res["precip"].sel(station_id="LODWAR").values, [0.0, 0.0, 1.0])

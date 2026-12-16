@@ -16,7 +16,7 @@ Reads a sheet of station records into a `(station_id, time)` Zarr with station `
 ## Usage
 
 ```bash
-uv run ${CLAUDE_SKILL_DIR}/scripts/station_csv_io.py --csv IN.csv|IN.xlsx -o OUT.zarr [--sheet NAME] [--stations SITES.csv] [--variable NAME] [--units NAME=UNITS ...] [--date-format FMT] [--na-value CODE ...] [--replace TEXT=NUMBER ...] [--max-drop SHARE]
+uv run ${CLAUDE_SKILL_DIR}/scripts/station_csv_io.py --csv IN.csv|IN.xlsx -o OUT.zarr [--sheet NAME] [--stations SITES.csv] [--variable NAME] [--units NAME=UNITS ...] [--date-format FMT] [--month YYYY-MM] [--columns A,B,...] [--na-value CODE ...] [--replace TEXT=NUMBER ...] [--max-drop SHARE]
 ```
 
 ### Arguments
@@ -26,6 +26,8 @@ uv run ${CLAUDE_SKILL_DIR}/scripts/station_csv_io.py --csv IN.csv|IN.xlsx -o OUT
 - `--variable` — name for the values when the sheet has one column per station or one column per day. Default: `precip`. A long table names its variables from its headers.
 - `--units` — `NAME=UNITS` (CF / UDUNITS: `mm`, `degC`, `m s-1`) for a variable whose header has none; repeatable. Headers carry units as `rain (mm)` or `rain [mm]`.
 - `--date-format` — strftime format of the dates when they are written some other way. Without it, `YYYY-MM-DD`, `YYYYMMDD` (text or number), Excel dates and `DD/MM/YYYY` or `MM/DD/YYYY` are read; day-first or month-first is settled by dates that can only be one (`13/10/2026`), and exits 2 when nothing settles it.
+- `--month` — `YYYY-MM` for a sheet whose day columns or rows are headed by the day alone (`15th`, `16th`). Without it such a sheet exits 2 asking for it; a day the month lacks (`31st` of November) is left out as a date that does not exist.
+- `--columns` — names, left to right, for the columns beside the days on a one-row-per-station sheet whose header leaves them blank, such as `lon,lat,station`.
 - `--na-value` — a code meaning missing (`-99`, `M`), matching numbers however written; repeatable. Coded cells are missing values, not left-out ones.
 - `--replace` — `TEXT=NUMBER` for a cell code, such as `tr=0` for trace rain; repeatable.
 - `--max-drop` — the largest share of values that may be left out before it exits 2. Default: `0.1`.
@@ -33,7 +35,7 @@ uv run ${CLAUDE_SKILL_DIR}/scripts/station_csv_io.py --csv IN.csv|IN.xlsx -o OUT
 ### Layouts
 Found from the cells, with no header or skip-row flags:
 - **One column per station:** a column of dates, the station names in the header row above them, and optionally rows labelled `LAT`, `LON`, `ELEV` in the date column holding each station's location. Title lines above the header are skipped.
-- **One row per station:** a header row of dates, with `station`, `lat`, `lon` columns before them.
+- **One row per station:** a header row of dates (or days alone, with `--month`), with `station`, `lat`, `lon` columns before them (named with `--columns` when their headers are blank).
 - **Long table:** `station`, `date`, `lat`, `lon` columns and one column per variable (`rain (mm)`, `tmax (degC)`).
 
 Stations come from `station`, `station_id`, `site`, `name` or `gauge` headers; locations from `lat`/`latitude`, `lon`/`long`/`longitude`, `elev`/`elevation`/`altitude`. Decimal commas (`12,5`) are read when the sheet has no decimal points.
