@@ -26,7 +26,7 @@ uv run ${CLAUDE_SKILL_DIR}/scripts/fetch.py --dataset ID --like-forecast FORECAS
 | --- | --- | --- | --- | --- |
 | `imerg_final` | `precip` | 0.1° | 0 | 1998–2024 |
 | `era5` | `precip` | 0.25° | 0 | 1990–2019 |
-| `chirps` | `precip` | 0.05° | 0 | 1998–2024 |
+| `chirps` | `precip` (CHIRPS v3.0 final, satellite-based daily split) | 0.05° | 0 | 1998–2024 |
 | `ecmwf_ifs` | `precip`, `sst`, `uwind10m`, `vwind10m` | 1.5° | 0–45 | 2006–2024 |
 | `gefs` | `precip`, `tmp2m` (2 m temperature) | 1° | 0–34 | 1999–2018 |
 | `oisst` | `sst` | 0.25° | 0 | 1990–2025 |
@@ -54,6 +54,7 @@ An unmirrored pair (e.g. `era5` `tmp2m`) exits 1 and lists the available pairs.
 
 ### Notes
 - Always pass `--bbox` for `chirps` and `imerg_final`; without it the whole global year is read (tens of GB).
+- `chirps` is CHIRPS v3.0 final from CHC's satellite-based daily files (`final/sat`), where IMERG Late v07 splits each five-day CHIRPS total into days. CHIRPS observations from the same split match it day for day. dynamical-fetch's `ucsb-chc-chirps-analysis-final` uses the reanalysis-based split (`final/rnl`, ERA5), whose five-day totals agree but whose single days differ; its `ucsb-chc-chirps-analysis-preliminary` uses the satellite-based split.
 - Feb 29 is used only in leap years. Every year in the window gets the same values for the same month and day.
 - For `ecmwf_ifs` and `gefs` at lead N, Jan 1 to Jan N are NaN (with `--max-lead` or `--like-forecast`: inits whose lead N runs past Dec 31); stderr lists every date or init with no value.
 - Observation fetchers name the variable `precip` or `sst`, not `precip_avg`; rename the mean first (edit-coords `--rename precip_avg=precip`) before subtracting by name.
