@@ -87,7 +87,7 @@ def test_raw_puts_all_probability_on_the_observed_quintile(tmp_path, pbc_fn):
     fc = _ensemble([INIT], members)
     hc = _ensemble(_hindcast_inits(), members)
 
-    ds = _run(pbc_fn, tmp_path, fc, hc, obs.rename(precip="tp"), "--components", "raw")
+    ds = _run(pbc_fn, tmp_path, fc, hc, obs.rename(precip="tp"), "--method", "raw")
 
     valid = INIT + pd.Timedelta(days=STEP)
     assert pd.Timestamp(ds["time"].values[0]) == valid
@@ -107,10 +107,10 @@ def test_debias_removes_a_constant_wet_bias(tmp_path, pbc_fn):
     fc = _ensemble([INIT], members)
     hc = _ensemble(_hindcast_inits(), members)
 
-    raw = _run(pbc_fn, tmp_path, fc, hc, obs, "--components", "raw")
+    raw = _run(pbc_fn, tmp_path, fc, hc, obs, "--method", "raw")
     np.testing.assert_allclose(raw["tp"].sel(quintile=1.0), 1.0)
 
-    ds = _run(pbc_fn, tmp_path, fc, hc, obs, "--components", "debias")
+    ds = _run(pbc_fn, tmp_path, fc, hc, obs, "--method", "debias")
     # Debiased toward the observed frequencies, about 1/5 per quintile.
     np.testing.assert_allclose(ds["tp"].values, 0.2, atol=0.12)
 
@@ -125,7 +125,7 @@ def test_persistence_learns_from_recent_weeks(tmp_path, pbc_fn):
     fc = _ensemble([INIT], members)
     hc = _ensemble(_hindcast_inits(), members)
 
-    ds = _run(pbc_fn, tmp_path, fc, hc, obs, "--components", "persistence")
+    ds = _run(pbc_fn, tmp_path, fc, hc, obs, "--method", "persistence")
 
     edges = ds["quintile_threshold"].isel(time=0).values
     target = (level[2026][None] <= edges).argmax(axis=0)
@@ -146,7 +146,7 @@ def test_climatology_follows_a_recent_wet_shift(tmp_path, pbc_fn):
     fc = _ensemble([INIT], members)
     hc = _ensemble(_hindcast_inits(), members)
 
-    ds = _run(pbc_fn, tmp_path, fc, hc, obs, "--components", "climatology", "--clim-years", "10")
+    ds = _run(pbc_fn, tmp_path, fc, hc, obs, "--method", "climatology", "--clim-years", "10")
 
     probs = ds["tp"].isel(time=0)
     # Edges span 2006-2026, half of it wet: the dry quintiles get nothing.
@@ -162,7 +162,9 @@ def test_default_blends_three_components(tmp_path, pbc_fn):
 
     ds = _run(pbc_fn, tmp_path, fc, hc, obs)
 
+    assert ds["tp"].attrs["pbc_method"] == "pbc"
     assert ds["tp"].attrs["pbc_components"] == "debias,persistence,climatology"
+    assert ds["model"].item() == "pbc"
     np.testing.assert_allclose(ds["tp"].sum("quintile"), 1.0, atol=1e-6)
     assert (ds["tp"].values >= 0).all()
 
@@ -174,7 +176,7 @@ def test_hindcasts_after_init_never_train(tmp_path, pbc_fn, capsys):
     # Only hindcasts from the forecast's own season: their windows end after init.
     hc = _ensemble(pd.date_range("2026-05-25", "2026-07-15", freq="7D"), members)
 
-    ds = _run(pbc_fn, tmp_path, fc, hc, obs, "--components", "debias")
+    ds = _run(pbc_fn, tmp_path, fc, hc, obs, "--method", "debias")
 
     assert ds["tp"].isnull().all()
     assert "fewer than 10 hindcasts" in capsys.readouterr().err
@@ -191,15 +193,39 @@ def test_obs_must_match_the_forecast_window(tmp_path, pbc_fn):
     assert exc.value.code == 2
 
 
-def test_raw_cannot_be_mixed(tmp_path, pbc_fn):
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("--components", "raw,debias"),
+        ("--method", "debias", "--components", "debias,persistence"),
+        ("--method", "climatology", "--weights", "skill"),
+    ],
+)
+def test_components_and_weights_only_shape_pbc(tmp_path, pbc_fn, args):
     obs = _random_obs(7).rename(precip="tp")
     members = lambda v: np.full((3, 2, 2), 1.0)  # noqa: E731
     with pytest.raises(SystemExit) as exc:
         _run(
             pbc_fn, tmp_path, _ensemble([INIT], members), _ensemble(_hindcast_inits(), members),
-            obs, "--components", "raw,debias",
+            obs, *args,
         )  # fmt: skip
     assert exc.value.code == 2
+
+
+def test_each_method_labels_its_model(tmp_path, pbc_fn):
+    obs = _random_obs(7).rename(precip="tp")
+    members = lambda v: np.full((3, 2, 2), 1000.0)  # noqa: E731
+    fc, hc = _ensemble([INIT], members), _ensemble(_hindcast_inits(), members)
+    labels = {"raw": "raw", "debias": "debias++", "persistence": "persistence++",
+              "climatology": "climatology++"}  # fmt: skip
+    outs = {m: _run(pbc_fn, tmp_path, fc, hc, obs, "--method", m) for m in labels}
+    for m, label in labels.items():
+        assert outs[m]["model"].item() == label
+        assert outs[m]["tp"].attrs["pbc_method"] == m
+    # The equal-weight pbc forecast is the mean of the three corrected forecasters.
+    pbc = _run(pbc_fn, tmp_path, fc, hc, obs)
+    mean = sum(outs[m]["tp"] for m in ("debias", "persistence", "climatology")) / 3
+    np.testing.assert_allclose(pbc["tp"].values, mean.values, atol=1e-6)
 
 
 def test_members_are_compared_in_obs_units(tmp_path, pbc_fn):
@@ -209,7 +235,7 @@ def test_members_are_compared_in_obs_units(tmp_path, pbc_fn):
     for ds in (fc, hc):
         ds["tp"].attrs["units"] = "mm hr-1"
 
-    ds = _run(pbc_fn, tmp_path, fc, hc, obs.rename(precip="tp"), "--components", "raw")
+    ds = _run(pbc_fn, tmp_path, fc, hc, obs.rename(precip="tp"), "--method", "raw")
 
     edges = ds["quintile_threshold"].isel(time=0).values
     y = _obs_at(obs, INIT + pd.Timedelta(days=STEP))
@@ -224,8 +250,8 @@ def test_cells_without_observed_history_stay_nan(tmp_path, pbc_fn):
     members = lambda v: np.full((3, 2, 2), 1.0)  # noqa: E731
     fc, hc = _ensemble([INIT], members), _ensemble(_hindcast_inits(), members)
 
-    for components in ("raw", "debias,persistence,climatology"):
-        ds = _run(pbc_fn, tmp_path, fc, hc, obs, "--components", components)
+    for method in ("raw", "pbc"):
+        ds = _run(pbc_fn, tmp_path, fc, hc, obs, "--method", method)
         probs = ds["tp"].isel(time=0)
         assert probs.isel(latitude=0, longitude=0).isnull().all()
         assert probs.isel(latitude=1, longitude=1).notnull().all()
@@ -238,7 +264,7 @@ def test_incomplete_obs_windows_are_missing(tmp_path, pbc_fn):
     obs = obs.assign_coords(aggregation_coverage=("time", coverage))
     members = lambda v: np.full((3, 2, 2), 1.0)  # noqa: E731
     fc, hc = _ensemble([INIT], members), _ensemble(_hindcast_inits(), members)
-    ds = _run(pbc_fn, tmp_path, fc, hc, obs, "--components", "debias")
+    ds = _run(pbc_fn, tmp_path, fc, hc, obs, "--method", "debias")
     assert ds["tp"].isnull().all()
 
 

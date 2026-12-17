@@ -27,7 +27,16 @@ from weather_skills_core.units import (
 # Auto-populated by the version-bump CI workflow. Do not edit manually.
 _SKILL_VERSION = "0.0.1"
 
-_COMPONENTS = ("raw", "debias", "persistence", "climatology")
+_COMPONENTS = ("debias", "persistence", "climatology")
+_METHODS = ("raw", *_COMPONENTS, "pbc")
+# The model label each method writes, so outputs stack with `concat --dim model`.
+_LABELS = {
+    "raw": "raw",
+    "debias": "debias++",
+    "persistence": "persistence++",
+    "climatology": "climatology++",
+    "pbc": "pbc",
+}
 _QUINTILES = np.array([0.2, 0.4, 0.6, 0.8])
 _MIN_SAMPLES = 10
 # Tiny ridge so a cell whose lagged indicators never change still solves.
@@ -73,10 +82,17 @@ def _doy_distance(dates, target):
     "Default: the forecast's only step.",
 )
 @weather_skill.argument(
+    "--method",
+    choices=_METHODS,
+    default="pbc",
+    help="Forecaster to write: raw (uncorrected ensemble on the quintiles), debias "
+    "(Debias++), persistence (Persistence++), climatology (Climatology++), or pbc, "
+    "the average of --components.",
+)
+@weather_skill.argument(
     "--components",
-    default="debias,persistence,climatology",
-    help="Comma list of corrections to average: debias, persistence, climatology, "
-    "or raw alone for the uncorrected ensemble on the same quintiles.",
+    help="With --method pbc: comma list of forecasters to average, from debias, "
+    "persistence, climatology. Default: all three.",
 )
 @weather_skill.argument(
     "--years", type=int, default=20, help="Years of hindcasts and observations used to train."
@@ -97,8 +113,8 @@ def _doy_distance(dates, target):
     "--weights",
     choices=["equal", "skill"],
     default="equal",
-    help="Blend components equally, or with the weights that minimise the blend's past RPS "
-    "on the training hindcasts.",
+    help="With --method pbc: average the components equally, or with the weights that "
+    "minimise the average's past RPS on the training hindcasts.",
 )
 def pbc_correct(
     forecast,
@@ -106,6 +122,7 @@ def pbc_correct(
     obs,
     variable,
     step,
+    method,
     components,
     years,
     margin,
@@ -114,14 +131,20 @@ def pbc_correct(
     **kwargs,
 ):
     """Probabilistic bias correction (PBC) of an ensemble forecast's quintile probabilities."""
-    parts = [c.strip() for c in components.split(",") if c.strip()]
-    unknown = [c for c in parts if c not in _COMPONENTS]
-    if not parts or unknown:
+    if method != "pbc" and (components or weights != "equal"):
         raise UsageError(
-            f"--components {components!r}: choose from {', '.join(_COMPONENTS)} (comma separated)."
+            f"--components and --weights apply to --method pbc, not --method {method}."
         )
-    if "raw" in parts and len(parts) > 1:
-        raise UsageError("--components raw is the uncorrected baseline; pass it alone.")
+    if method == "pbc":
+        parts = [c.strip() for c in (components or ",".join(_COMPONENTS)).split(",") if c.strip()]
+        unknown = [c for c in parts if c not in _COMPONENTS]
+        if not parts or unknown:
+            raise UsageError(
+                f"--components {components!r}: choose from {', '.join(_COMPONENTS)} "
+                "(comma separated)."
+            )
+    else:
+        parts = [method]
 
     name = variable or auto_variable(forecast)
     obs_name = variable or auto_variable(obs)
@@ -395,12 +418,14 @@ def pbc_correct(
             "longitude": truth["longitude"].values,
             "forecast_reference_time": ("time", fc_inits.values),
             "quintile_threshold": (dims, np.stack(edge_rows).astype("float32")),
+            "model": _LABELS[method],
         },
     )
     out[name].attrs = {
         "long_name": f"{name} quintile probability",
         "units": "1",
         AGGREGATION_PERIOD_ATTR: period,
+        "pbc_method": method,
         "pbc_components": ",".join(parts),
         "pbc_weights": weights,
         "pbc_lead": f"{lead.days} day",
@@ -408,6 +433,7 @@ def pbc_correct(
     if used_weights:
         out[name].attrs["pbc_mean_weights"] = np.mean(used_weights, axis=0).round(4).tolist()
     out["quintile"].attrs.update(long_name="quintile upper bound", units="1")
+    out["model"].attrs.update(long_name="forecaster")
     out["quintile_threshold"].attrs.update(
         long_name="upper edge of the observed quintile", units=units or ""
     )
@@ -418,7 +444,7 @@ def pbc_correct(
     out.attrs["Conventions"] = "CF-1.13"
     print(
         f"pbc-correct  {len(fc_inits)} init(s), lead {lead.days} d, {period} window, "
-        f"components {','.join(parts)}, {weights} weights"
+        f"method {method}" + (f" ({','.join(parts)}, {weights} weights)" if method == "pbc" else "")
     )
     return out
 
