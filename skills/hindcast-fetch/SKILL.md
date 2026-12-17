@@ -45,6 +45,7 @@ uv run ${CLAUDE_SKILL_DIR}/scripts/fetch.py --probe-latest [DATASET]   # latest 
 - Use `ecmwf` unless you need inits before 2006: `ecmwf_wb2` changes model cycle from date to date, so a trend across its inits can be a model change.
 - `sst` is NaN over land.
 - `cumulus` is read straight from Cumulus's own Azure archive of its ERA5-initialised Aurora hindcast: IMERG-trained `precip` and 2 m temperature at 1°, and the same `precip` at 0.25° (`cumulus_0p25`). Its 30 members are interchangeable draws; none is a control.
+- The Cumulus model is trained on data up to 2020 (then fine-tuned up to 2024, and through 2026 for the live forecast), so `cumulus` and `cumulus_0p25` scores on inits before 2020 are in-sample and flatter it. Score 2020 onward when comparing it with other models.
 - If one variable's store lacks an init, that variable is NaN there (stderr lists them); nothing is filled.
 - Inits fall on different days per dataset; line datasets up by valid date (`step-to-time`), not by init.
 - A small `--bbox` is fast for `ecmwf`, `ecmwf_wb2` and `gefs`: a whole record over Kenya takes under a minute.
