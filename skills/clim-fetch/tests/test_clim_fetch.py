@@ -223,9 +223,10 @@ def _lead_source():
     inits = pd.date_range("1904-01-01", "1904-12-31", freq="D")
     leads = np.arange(0, 10)
     values = (inits.day_of_year.to_numpy()[:, None] * 100 + leads[None, :]).astype("float32")
-    values = np.broadcast_to(values[:, :, None, None], (len(inits), len(leads), 2, 2)).copy()
     values[-3:, 5:] = np.nan  # lead 5+ from Dec 29..31 runs past Dec 31
-    dims = ("init_time", "prediction_timedelta", "lat", "lon")
+    # The mirror's own dim order: lat, lon, init_time, prediction_timedelta.
+    values = np.broadcast_to(values[None, None], (2, 2, len(inits), len(leads))).copy()
+    dims = ("lat", "lon", "init_time", "prediction_timedelta")
     return xr.Dataset(
         {"avg": (dims, values), "std": (dims, values)},
         coords={
